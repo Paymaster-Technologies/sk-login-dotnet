@@ -28,6 +28,10 @@ public sealed class SkDataRequestServiceOptions
     public IDataRequestStore? Store { get; set; }
     /// <summary>Request lifetime; the sign-in <see cref="SkLoginServiceOptions{TUser}.Ttl"/> by default.</summary>
     public TimeSpan? Ttl { get; set; }
+    /// <summary>Test mode, for a staging environment: the QR carries mode=test and the app sends the values
+    /// partly masked, so real records do not reach the stand; request/status then answers with masked: true.
+    /// Off by default.</summary>
+    public bool TestMode { get; set; }
     /// <summary>Body limit of POST /sk/request; a vault record is a few kilobytes.</summary>
     public int MaxBodyBytes { get; set; } = 64 * 1024;
 }
@@ -112,6 +116,7 @@ public sealed class SkLoginServiceOptions<TUser>
             LegacyTargets = Target.LegacyTargets,
             Store = DataRequest.Store,
             Ttl = DataRequest.Ttl ?? Ttl,
+            TestMode = DataRequest.TestMode,
             Describe = Describe,
             Geo = Geo,
             Messages = Messages,

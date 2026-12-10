@@ -93,8 +93,8 @@ public class RequestTests
         _app = new FakeDataApp(_server.Address);
     }
 
-    private SkDataRequest Service(string? site = Target, string? target = null, IReadOnlyCollection<string>? legacy = null, Describe? describe = null, IDataRequestStore? store = null) =>
-        new(new SkDataRequestOptions { Identity = _server, Site = site, Target = target, LegacyTargets = legacy, Describe = describe, Store = store, Now = () => _now });
+    private SkDataRequest Service(string? site = Target, string? target = null, IReadOnlyCollection<string>? legacy = null, Describe? describe = null, IDataRequestStore? store = null, bool testMode = false) =>
+        new(new SkDataRequestOptions { Identity = _server, Site = site, Target = target, LegacyTargets = legacy, Describe = describe, Store = store, TestMode = testMode, Now = () => _now });
 
     private static async Task<LoginException> FailsWith(Func<Task> action, int status, string? code = null)
     {
@@ -213,6 +213,52 @@ public class RequestTests
         Assert.Null(filled.ExpiresInMs);
         // The second time the values are gone.
         Assert.Equal("expired", (await _sk.PollAsync(init.Sid, _owner)).State);
+    }
+
+    [Fact]
+    public async Task TestModeTheLinkAsksForMaskedValuesThePageLearnsThatTheyAreNotReal()
+    {
+        var stand = Service(testMode: true);
+        Assert.True(stand.TestMode);
+        var init = await stand.InitAsync(Kinds.CardDetails, _owner, fields: new[] { "pan", "exp" });
+        Assert.Equal(
+            $"https://secretkeeper.net/request?v=1&sid={init.Sid}&site={Target}&address={_server.Address}&kind=card-details&fields=pan,exp&mode=test",
+            init.PayloadUrl);
+        Assert.Equal(init.PayloadUrl.Replace("https://secretkeeper.net/request", "sk://request"), init.SchemeUrl);
+        Assert.Equal("test", Query((await stand.InitAsync(Kinds.LoginPassword, _owner)).PayloadUrl)["mode"]);
+
+        // The app marks both of its envelopes and sends the values masked.
+        Assert.True(JsonDocument.Parse(SkDataRequest.RequestMeta(Target, "sk-data", "s", Kinds.CardDetails, masked: true))
+            .RootElement.GetProperty("data").GetProperty("masked").GetBoolean());
+        var first = await stand.HandleEnvelopeAsync(_app.Raw("sk-data-request", new() { ["sid"] = init.Sid, ["kind"] = Kinds.CardDetails, ["masked"] = true }));
+        var code = _app.CodeFrom(first, init.Sid, Kinds.CardDetails);
+        var values = new Dictionary<string, string> { ["pan"] = "41** **** **** **11", ["exp"] = "1*/*9" };
+        await stand.HandleEnvelopeAsync(_app.Raw("sk-data", new() { ["sid"] = init.Sid, ["kind"] = Kinds.CardDetails, ["code"] = code, ["masked"] = true }, JsonSerializer.Serialize(values)));
+        var filled = await stand.PollAsync(init.Sid, _owner);
+        Assert.Equal("filled", filled.State);
+        Assert.Equal(values, filled.Values);
+        Assert.True(filled.Masked);
+    }
+
+    [Fact]
+    public async Task WithoutTestModeTheLinkHasNoModeAnAppThatMasksOnItsOwnIsStillReported()
+    {
+        Assert.False(_sk.TestMode);
+        var init = await _sk.InitAsync(Kinds.CardDetails, _owner);
+        Assert.Null(Query(init.PayloadUrl)["mode"]);
+        // A demo host the app knows: it masks without being asked.
+        var code = await Challenge(init.Sid, Kinds.CardDetails);
+        await _sk.HandleEnvelopeAsync(_app.Raw("sk-data", new() { ["sid"] = init.Sid, ["kind"] = Kinds.CardDetails, ["code"] = code, ["masked"] = true },
+            JsonSerializer.Serialize(new Dictionary<string, string> { ["pan"] = "41** **** **** **11" })));
+        Assert.True((await _sk.PollAsync(init.Sid, _owner)).Masked);
+
+        // Only true is the mark; real values carry no key.
+        Assert.DoesNotContain("masked", SkDataRequest.RequestMeta(Target, "sk-data", "s", Kinds.CardDetails));
+        var next = await _sk.InitAsync(Kinds.CardDetails, _owner);
+        var nextCode = await Challenge(next.Sid, Kinds.CardDetails);
+        await _sk.HandleEnvelopeAsync(_app.Raw("sk-data", new() { ["sid"] = next.Sid, ["kind"] = Kinds.CardDetails, ["code"] = nextCode, ["masked"] = "yes" },
+            JsonSerializer.Serialize(new Dictionary<string, string> { ["pan"] = "4111" })));
+        Assert.False((await _sk.PollAsync(next.Sid, _owner)).Masked);
     }
 
     [Fact]

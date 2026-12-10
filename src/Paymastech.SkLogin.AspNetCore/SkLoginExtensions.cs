@@ -96,6 +96,7 @@ public static class SkLoginEndpointRouteBuilderExtensions
                 body["values"] = poll.Values;
                 body["sender"] = poll.Sender;
                 body["filledAt"] = poll.FilledAt;
+                if (poll.Masked) body["masked"] = true;
             }
             return Results.Json(body, Json);
         }).AddEndpointFilter(NoStore);

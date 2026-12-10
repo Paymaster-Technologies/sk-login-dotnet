@@ -30,7 +30,7 @@ public sealed class DataRequestHttpTests
         public required string Site { get; init; }
         public IdentityKeys Phone { get; } = Identity.DeriveIdentityKeys(Identity.GenerateMnemonic());
 
-        public static async Task<Stand> StartAsync(string site = "demo.example", string? pathBase = null, bool dataRequest = true)
+        public static async Task<Stand> StartAsync(string site = "demo.example", string? pathBase = null, bool dataRequest = true, bool testMode = false)
         {
             var host = await new HostBuilder()
                 .ConfigureWebHost(web => web.UseTestServer().ConfigureServices(services =>
@@ -46,6 +46,7 @@ public sealed class DataRequestHttpTests
                             o.DataRequest = new SkDataRequestServiceOptions
                             {
                                 Owner = http => ValueTask.FromResult(http.Request.Cookies.TryGetValue("page", out var token) ? SkDataRequest.OwnerKey(token) : null),
+                                TestMode = testMode,
                             };
                         }
                     });
@@ -92,8 +93,8 @@ public sealed class DataRequestHttpTests
             return Client.SendAsync(req);
         }
 
-        public string Meta(string type, string sid, string kind, string? code = null, int challenge = 1) =>
-            SkDataRequest.RequestMeta(Site, type, sid, kind, Kinds.All[kind], code, challenge);
+        public string Meta(string type, string sid, string kind, string? code = null, int challenge = 1, bool masked = false) =>
+            SkDataRequest.RequestMeta(Site, type, sid, kind, Kinds.All[kind], code, challenge, masked);
     }
 
     private static async Task<JsonElement> Json(HttpResponseMessage r) => JsonDocument.Parse(await r.Content.ReadAsStringAsync()).RootElement;
@@ -152,6 +153,8 @@ public sealed class DataRequestHttpTests
         Assert.Equal(Card, filled.GetProperty("values").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!));
         Assert.Equal(stand.Phone.Address, filled.GetProperty("sender").GetString());
         Assert.True(filled.GetProperty("filledAt").GetInt64() > 0);
+        // Real values carry no mark.
+        Assert.False(filled.TryGetProperty("masked", out _));
 
         // Once: the request is wiped.
         var again = await Json(await stand.Page(HttpMethod.Get, $"{root}/api/sk/request/status?sid={sid}", "session-a"));
@@ -196,6 +199,31 @@ public sealed class DataRequestHttpTests
         var bare = await stand.Post("/my_application/sk/login", SkLogin.LoginMeta("demo.example", "sk-login", next));
         Assert.Equal(HttpStatusCode.BadRequest, bare.StatusCode);
         Assert.Equal("bad-meta", (await Json(bare)).GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task TestModeAsksTheAppForMaskedValuesAndMarksThemForThePage()
+    {
+        // A stand of an integrator: the QR carries mode=test, the app masks the values and says so in meta.
+        await using var stand = await Stand.StartAsync(testMode: true);
+        Assert.True(stand.Sk.Request!.TestMode);
+        var init = await Json(await stand.Page(HttpMethod.Post, "/api/sk/request/init", "session-a", new { kind = "card-details", fields = new[] { "pan", "exp" } }));
+        var sid = init.GetProperty("sid").GetString()!;
+        Assert.Equal(
+            $"https://secretkeeper.net/request?v=1&sid={sid}&site=demo.example&address={stand.Sk.ServerAddress}&kind=card-details&fields=pan,exp&mode=test",
+            init.GetProperty("payloadUrl").GetString());
+        Assert.EndsWith("&mode=test", init.GetProperty("schemeUrl").GetString());
+
+        var challengeRes = await stand.Post("/sk/request", stand.Meta("sk-data-request", sid, "card-details", masked: true));
+        var code = Envelope.Decrypt(stand.Phone.X25519Private, await challengeRes.Content.ReadAsStringAsync()).Text.Trim();
+        var values = new Dictionary<string, string> { ["pan"] = "41** **** **** **11", ["exp"] = "1*/*9" };
+        var dataRes = await stand.Post("/sk/request", stand.Meta("sk-data", sid, "card-details", code, masked: true), JsonSerializer.Serialize(values));
+        Assert.Equal(HttpStatusCode.NoContent, dataRes.StatusCode);
+
+        var filled = await Json(await stand.Page(HttpMethod.Get, $"/api/sk/request/status?sid={sid}", "session-a"));
+        Assert.Equal("filled", filled.GetProperty("state").GetString());
+        Assert.Equal(values, filled.GetProperty("values").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!));
+        Assert.True(filled.GetProperty("masked").GetBoolean());
     }
 
     [Fact]

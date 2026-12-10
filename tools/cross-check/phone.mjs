@@ -75,7 +75,16 @@ function readLink(payloadUrl, expectedPath, endpoint) {
   const sitePath = slash < 0 ? '' : site.slice(slash);
   assert.equal(sitePath, base, 'the path in the site is the path the application is mounted under');
   // https://<site>/sk/... with the host replaced by the local origin.
-  return { site, address: q.get('address'), sid: q.get('sid'), kind: q.get('kind'), fields: q.get('fields')?.split(','), endpoint: `${origin}${sitePath}${endpoint}` };
+  return {
+    site,
+    address: q.get('address'),
+    sid: q.get('sid'),
+    kind: q.get('kind'),
+    fields: q.get('fields')?.split(','),
+    // mode=test (the server's TestMode): the app masks the values and marks its envelopes.
+    masked: q.get('mode') === 'test',
+    endpoint: `${origin}${sitePath}${endpoint}`,
+  };
 }
 
 const post = (endpoint, armored) => fetch(endpoint, { method: 'POST', headers: { 'content-type': 'text/plain; charset=utf-8' }, body: armored });
@@ -137,22 +146,33 @@ step(`target: site ${target.site}, ${target.url}`);
   assert.deepEqual(link.fields, ['holder', 'pan', 'exp']);
   assert.deepEqual(init.fields, link.fields);
 
-  const first = await post(link.endpoint, seal(link, requestMeta(link.site, 'sk-data-request', link.sid, link.kind, { fields: link.fields, challenge: CHALLENGE_V2 })));
+  const { masked } = link;
+  const first = await post(
+    link.endpoint,
+    seal(link, requestMeta(link.site, 'sk-data-request', link.sid, link.kind, { fields: link.fields, challenge: CHALLENGE_V2, masked })),
+  );
   assert.equal(first.status, 200, await first.clone().text());
   const code = openChallenge(link, await first.text(), 'sk-data-challenge');
   step(`card request: challenge from ${link.endpoint}`);
 
   // The whole record with the CVV, as an app build from before `fields` sends it.
-  const record = { holder: 'IVAN IVANOV', pan: '4111 1111 1111 1111', exp: '12/29', cvv: '123', billingAddress: 'Lenina 1' };
-  const second = await post(link.endpoint, seal(link, requestMeta(link.site, 'sk-data', link.sid, link.kind, { fields: link.fields, code }), JSON.stringify(record)));
+  const record = masked
+    ? { holder: 'IV** ****OV', pan: '41** **** **** **11', exp: '1*/*9', cvv: '***', billingAddress: 'Le**** 1' }
+    : { holder: 'IVAN IVANOV', pan: '4111 1111 1111 1111', exp: '12/29', cvv: '123', billingAddress: 'Lenina 1' };
+  const second = await post(
+    link.endpoint,
+    seal(link, requestMeta(link.site, 'sk-data', link.sid, link.kind, { fields: link.fields, code, masked }), JSON.stringify(record)),
+  );
   assert.equal(second.status, 204, await second.clone().text());
 
   const filled = await (await browser('GET', `${page}/api/sk/request/status?sid=${link.sid}`)).json();
   assert.equal(filled.state, 'filled');
   assert.deepEqual(filled.values, { holder: record.holder, pan: record.pan, exp: record.exp });
   assert.equal(filled.sender, phone.address);
+  // The page learns about masked values, and only about them.
+  assert.equal(filled.masked, masked ? true : undefined);
   assert.equal((await (await browser('GET', `${page}/api/sk/request/status?sid=${link.sid}`)).json()).state, 'expired');
-  step('card request: the page got exactly the three keys it asked for, once');
+  step(`card request: the page got exactly the three keys it asked for, once${masked ? ' (test mode: masked values, marked)' : ''}`);
 
   // Refusals the app would see.
   const next = await (await browser('POST', `${page}/api/sk/request/init`, { kind: 'card-details' })).json();

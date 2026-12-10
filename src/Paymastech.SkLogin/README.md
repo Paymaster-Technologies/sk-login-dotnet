@@ -54,4 +54,8 @@ var reply = await data.HandleEnvelopeAsync(bodyText, lang);
 var poll = await data.PollAsync(sid, owner);    // poll.State == "filled" -> poll.Values
 ```
 
+On a staging environment set `TestMode = true` in the options: the link
+carries `mode=test`, the app sends the values partly masked, and
+`poll.Masked` tells the page that they are not real data.
+
 Protocol, API and how the app finds your server: [repository README](https://github.com/Paymaster-Technologies/sk-login-dotnet#readme).

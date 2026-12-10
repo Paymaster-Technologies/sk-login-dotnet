@@ -8,6 +8,7 @@
 // SK_SITE: the public site of this application, a host or a host with a path
 // (example.com/my_application). SK_PATH_BASE=/my_application mounts the application
 // below the root of the host, the way an IIS virtual application does.
+// SK_TEST_MODE=1: data requests in the test mode, the app sends the values partly masked.
 // DEMO_FAKE_PHONE=1 enables POST /demo/phone?sid=… and /demo/phone/data?sid=…: an
 // emulation of the app to complete a sign-in or a data request without a phone
 // (development only).
@@ -53,6 +54,8 @@ builder.Services.AddSkLogin<User>(o =>
     o.DataRequest = new SkDataRequestServiceOptions
     {
         Owner = http => ValueTask.FromResult(http.Request.Cookies.TryGetValue(PageCookie, out var token) ? SkDataRequest.OwnerKey(token) : null),
+        // A stand: the QR carries mode=test, real records do not come here.
+        TestMode = Environment.GetEnvironmentVariable("SK_TEST_MODE") is { Length: > 0 },
     };
 });
 
@@ -127,8 +130,10 @@ if (Environment.GetEnvironmentVariable("DEMO_FAKE_PHONE") is not null)
     {
         var target = sk.Core.Target;
         var fields = Kinds.All[Kinds.CardDetails];
+        // In the test mode the app masks the values and marks both of its envelopes.
+        var masked = sk.Request!.TestMode;
         string Env(string type, string text = "", string? code = null, int challenge = 1) =>
-            Envelope.Encrypt(phone, sk.ServerAddress, text, SkDataRequest.RequestMeta(target, type, sid, Kinds.CardDetails, fields, code, challenge));
+            Envelope.Encrypt(phone, sk.ServerAddress, text, SkDataRequest.RequestMeta(target, type, sid, Kinds.CardDetails, fields, code, challenge, masked));
         try
         {
             var reply = await sk.HandleDataEnvelopeAsync(Env("sk-data-request", challenge: 2), Lang.En);
@@ -142,7 +147,9 @@ if (Environment.GetEnvironmentVariable("DEMO_FAKE_PHONE") is not null)
                 await sk.HandleDataEnvelopeAsync(Envelope.Encrypt(phone, sk.ServerAddress, string.Empty, meta), Lang.En);
                 return Results.Json(new { cancelled = true, items });
             }
-            var card = new { holder = "IVAN IVANOV", pan = "4111 1111 1111 1111", exp = "12/29", cvv = "123" };
+            var card = masked
+                ? new { holder = "IV** ****OV", pan = "41** **** **** **11", exp = "1*/*9", cvv = "***" }
+                : new { holder = "IVAN IVANOV", pan = "4111 1111 1111 1111", exp = "12/29", cvv = "123" };
             await sk.HandleDataEnvelopeAsync(Env("sk-data", JsonSerializer.Serialize(card), code), Lang.En);
             return Results.Json(new { sent = true, items, address = phone.Address });
         }

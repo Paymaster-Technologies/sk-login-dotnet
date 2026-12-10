@@ -40,9 +40,12 @@ public class CryptoTests
         var m = Identity.GenerateMnemonic();
         Assert.Equal(12, m.Length);
         Assert.True(Identity.ValidateMnemonic(m));
-        var broken = (string[])m.Clone();
-        broken[0] = broken[0] == "zoo" ? "abandon" : "zoo";
-        Assert.False(Identity.ValidateMnemonic(broken));
+        // A fixed pair: a word swapped in a random phrase keeps the 4-bit checksum once in 16 runs.
+        var valid = Enumerable.Repeat("abandon", 11).Append("about").ToArray();
+        Assert.True(Identity.ValidateMnemonic(valid));
+        Assert.False(Identity.ValidateMnemonic(Enumerable.Repeat("abandon", 12).ToArray()));
+        Assert.False(Identity.ValidateMnemonic(valid.Append("about").ToArray()));
+        Assert.False(Identity.ValidateMnemonic(valid.SkipLast(1).Append("notaword").ToArray()));
         Assert.Equal(Identity.DeriveIdentityKeys(m).Address, Identity.FromMnemonic(string.Join(' ', m)).Address);
     }
 

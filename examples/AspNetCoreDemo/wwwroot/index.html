@@ -58,10 +58,11 @@
   const fill = SkLoginWidget.mountSkRequest({
     apiBase,
     lang: 'en',
-    onFilled: ({ values, sender }) => {
+    onFilled: ({ values, sender, masked }) => {
       for (const key of ['holder', 'pan', 'exp']) document.getElementById(key).value = values[key] ?? '';
       document.getElementById('cvv').focus();
-      filled.textContent = 'Filled from ' + sender;
+      // masked: the server runs in the test mode (SK_TEST_MODE), the values are a sample of the format.
+      filled.textContent = (masked ? 'Test data (masked) from ' : 'Filled from ') + sender;
     },
     onCancelled: () => { filled.textContent = 'Cancelled in the app'; },
   });

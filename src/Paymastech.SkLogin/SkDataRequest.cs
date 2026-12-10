@@ -89,6 +89,8 @@ public sealed class DataPending
     public int CodeAttempts { get; set; }
     /// <summary>Field values after step 3 (Filled), until the first poll.</summary>
     public Dictionary<string, string>? Values { get; set; }
+    /// <summary>The app sent the values masked (test mode): they are not real data.</summary>
+    public bool Masked { get; set; }
     public long? FilledAt { get; set; }
 }
 
@@ -142,6 +144,10 @@ public sealed class SkDataRequestOptions
     public IDataRequestStore? Store { get; init; }
     /// <summary>Request lifetime; restarts when the app scans (challenged), as in sign-in.</summary>
     public TimeSpan Ttl { get; init; } = SkLogin.DefaultSidTtl;
+    /// <summary>Test mode (protocol § 4.6), for a staging environment: the link carries mode=test and the app
+    /// sends the values partly masked (4111 1111 1111 1111 arrives as 41** **** **** **11), so real records
+    /// do not reach the stand. Off by default.</summary>
+    public bool TestMode { get; init; }
     /// <summary>Context lines for challenge v2; by default IP, browser and OS, plus "Location" when Geo is given.</summary>
     public Describe? Describe { get; init; }
     public GeoLookup? Geo { get; init; }
@@ -171,13 +177,15 @@ public abstract record DataReply
 }
 
 /// <summary>State for the page: new, challenged (with <paramref name="ExpiresInMs"/>, time left by the server
-/// clock), cancelled, expired, or filled with the values, once.</summary>
+/// clock), cancelled, expired, or filled with the values, once. <paramref name="Masked"/>: the app sent the
+/// values partly masked (test mode), they are not real data.</summary>
 public sealed record DataRequestPoll(
     string State,
     long? ExpiresInMs = null,
     IReadOnlyDictionary<string, string>? Values = null,
     string? Sender = null,
-    long? FilledAt = null);
+    long? FilledAt = null,
+    bool Masked = false);
 
 /// <summary>
 /// Data request from the Secret Keeper vault, server side (secret_keeper/docs/protocol.md § 4.6).
@@ -218,6 +226,8 @@ public sealed class SkDataRequest
     public string Target => _service.Id;
     public string? Site => _service.Site;
     public TimeSpan Ttl { get; }
+    /// <summary>The links ask the app for masked values (mode=test).</summary>
+    public bool TestMode { get; }
     public string ServerAddress => _identity.Address;
     public IReadOnlyDictionary<Lang, Messages> Messages => _messages;
 
@@ -227,6 +237,7 @@ public sealed class SkDataRequest
         _identity = options.Identity;
         _service = new Service(options.Site, options.Target, options.LegacyTargets, nameof(options));
         Ttl = options.Ttl;
+        TestMode = options.TestMode;
         _now = options.Now ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _store = options.Store ?? new MemoryDataRequestStore(_now);
         _messages = new Dictionary<Lang, Messages>
@@ -243,13 +254,15 @@ public sealed class SkDataRequest
 
     /// <summary>meta of data request envelopes: as <see cref="SkLogin.LoginMeta"/>, plus kind and what the step adds
     /// (<paramref name="fields"/>: the set as the app understood it; <paramref name="code"/>: the code from the
-    /// challenge in sk-data; <paramref name="challenge"/> is written only above v1).</summary>
-    public static string RequestMeta(string target, string type, string sid, string kind, IEnumerable<string>? fields = null, string? code = null, int challenge = Context.ChallengeV1)
+    /// challenge in sk-data; <paramref name="challenge"/> is written only above v1; <paramref name="masked"/>:
+    /// test mode, the app marks both of its envelopes).</summary>
+    public static string RequestMeta(string target, string type, string sid, string kind, IEnumerable<string>? fields = null, string? code = null, int challenge = Context.ChallengeV1, bool masked = false)
     {
         var data = new Dictionary<string, object> { ["target"] = target, ["v"] = SkLogin.Version, ["sid"] = sid, ["kind"] = kind };
         if (fields is not null) data["fields"] = fields.ToArray();
         if (code is not null) data["code"] = code;
         if (challenge > Context.ChallengeV1) data["challenge"] = challenge;
+        if (masked) data["masked"] = true;
         return JsonSerializer.Serialize(new Dictionary<string, object> { ["type"] = type, ["data"] = data });
     }
 
@@ -283,7 +296,9 @@ public sealed class SkDataRequest
         }, ct);
         // The link names the set only when the site listed keys (an empty list narrows nothing).
         // Commas stay literal, as the protocol writes them: the QR is smaller.
+        // mode=test asks the app to mask the values.
         var extra = asked is { Count: > 0 } ? $"&kind={kind}&fields={string.Join(',', set)}" : $"&kind={kind}";
+        if (TestMode) extra += "&mode=test";
         var query = _service.Query(sid, ServerAddress, extra);
         return new DataRequestInit(sid, kind, set, $"{RequestUrl}?{query}", $"{RequestSchemeUrl}?{query}", expiresAt, Wire.Ms(Ttl), Wire.Ms(Ttl));
     }
@@ -348,6 +363,9 @@ public sealed class SkDataRequest
         entry.Code = null;
         entry.State = DataRequestState.Filled;
         entry.Values = values;
+        // The app says so itself: by mode=test in the link or for a demo host it knows.
+        // The page learns that the values are not real data.
+        entry.Masked = meta.Data.TryGetProperty("masked", out var masked) && masked.ValueKind == JsonValueKind.True;
         entry.FilledAt = _now();
         await SaveAsync(entry, ct);
         return new DataReply.Filled(sender);
@@ -364,7 +382,7 @@ public sealed class SkDataRequest
         if (entry.State == DataRequestState.Filled)
         {
             await _store.DeleteAsync(sid, ct);
-            return new DataRequestPoll("filled", Values: entry.Values!, Sender: entry.Sender!, FilledAt: entry.FilledAt!);
+            return new DataRequestPoll("filled", Values: entry.Values!, Sender: entry.Sender!, FilledAt: entry.FilledAt!, Masked: entry.Masked);
         }
         if (entry.State == DataRequestState.Cancelled) return new DataRequestPoll("cancelled");
         return new DataRequestPoll(entry.State == DataRequestState.New ? "new" : "challenged", ExpiresInMs: entry.ExpiresAt - _now());

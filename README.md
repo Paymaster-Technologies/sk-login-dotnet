@@ -152,6 +152,19 @@ What the module guarantees and what stays with you:
   Data requests have no access list: any Secret Keeper user may hand over
   a record to the page they are looking at.
 
+### Test mode
+
+On a staging environment you do not want real cards and passwords. With
+`DataRequest.TestMode = true` the QR carries `mode=test`, and the app sends
+every value partly masked: letters and digits become `*`, separators stay,
+the edges of a longer value stay visible (`4111 1111 1111 1111` arrives as
+`41** **** **** **11`, `12/29` as `1*/*9`, `123` as `***`). The app tells
+the user that the data go out masked, and marks its envelopes;
+`request/status` then answers `{ state: "filled", …, masked: true }` and
+the widget passes `masked: true` to `onFilled`. Treat such values as a
+sample of the format, not as data: do not store them. Keep the option off
+in production: the form would be filled with asterisks.
+
 ## How the app finds your server
 
 The QR (and the `sk://` link) carries the request together with who you
@@ -242,7 +255,7 @@ except `GET target` carries `Cache-Control: no-store`.
 | `GET <prefix>/target` | people | | `{ id, site?, v, url, requestUrl?, serverAddress, checkDigits }`; for a site `url` and `requestUrl` are `https://<site>/sk/…` |
 | `POST /sk/request` | app | `text/plain`, envelope | challenge envelope as `text/plain` (for `sk-data-request`), `204` (for `sk-data` and `sk-data-cancel`) or `4xx { error, message }` |
 | `POST <prefix>/request/init` | page with a session | `{ kind, fields? }` | `{ sid, kind, fields, payloadUrl, schemeUrl, expiresAt, ttlMs, expiresInMs, qrSvg? }` |
-| `GET <prefix>/request/status?sid=` | page with a session | | `{ state, expiresInMs? }`, `state`: `new`, `challenged`, `cancelled`, `expired`; once `{ state: "filled", values, sender, filledAt }` |
+| `GET <prefix>/request/status?sid=` | page with a session | | `{ state, expiresInMs? }`, `state`: `new`, `challenged`, `cancelled`, `expired`; once `{ state: "filled", values, sender, filledAt, masked? }` (`masked: true` when the app sent the values masked, see "Test mode") |
 
 The three data request routes answer `404 { error: "not-configured" }`
 until `DataRequest` is set; the two page routes answer
@@ -286,6 +299,7 @@ calls for that sid answer `expired`.
 | `DataRequest.Owner(HttpContext)` | required | key of the page session a request belongs to, null without a session |
 | `DataRequest.Store` | `MemoryDataRequestStore` | data request store, see "Multiple replicas" |
 | `DataRequest.Ttl` | `Ttl` | data request lifetime |
+| `DataRequest.TestMode` | `false` | a staging environment: the QR asks the app for masked values, see "Test mode" |
 | `DataRequest.MaxBodyBytes` | 64 KiB | envelope body limit of `/sk/request` |
 
 `SkLoginService<TUser>` is registered in DI: through it you can call
@@ -322,10 +336,11 @@ or backed up in the clear.
 ## Development
 
 ```bash
-dotnet test                                   # 72 tests: app vectors, protocol, HTTP
+dotnet test                                   # 75 tests: app vectors, protocol, HTTP
 dotnet run --project examples/AspNetCoreDemo  # http://localhost:5000, random mnemonic
 DEMO_FAKE_PHONE=1 dotnet run --project examples/AspNetCoreDemo   # plus POST /demo/phone?sid=… and /demo/phone/data?sid=…
 SK_SITE=example.com/my_application SK_PATH_BASE=/my_application dotnet run --project examples/AspNetCoreDemo   # below the root of the host
+SK_TEST_MODE=1 dotnet run --project examples/AspNetCoreDemo   # data requests in the test mode: masked values
 node tools/cross-check/phone.mjs http://localhost:5000 [/my_application]   # the Node core as the app against the running demo
 dotnet pack -c Release -o ./artifacts
 ```

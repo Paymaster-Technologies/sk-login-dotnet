@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Paymastech.SkLogin.Crypto;
@@ -14,6 +12,8 @@ public static class RefusalCode
     public const string InProgress = "in-progress";
     public const string SidExpired = "sid-expired";
     public const string CodeInvalid = "code-invalid";
+    /// <summary>Data request: a record of another kind than the one asked for, or values that are not a record.</summary>
+    public const string KindMismatch = "kind-mismatch";
     public const string AccessDenied = "access-denied";
 }
 
@@ -60,11 +60,12 @@ public delegate ValueTask<AccessDecision<TUser>> AccessDecider<TUser>(string add
 
 public sealed class SkLoginOptions<TUser>
 {
-    /// <summary>Server identity; its sk1… address goes into the QR next to the site host.</summary>
+    /// <summary>Server identity; its sk1… address goes into the QR next to the site.</summary>
     public required IdentityKeys Identity { get; init; }
-    /// <summary>The site's host (for example api.example.com): the QR carries site=&lt;host&gt;&amp;address=&lt;sk1…&gt;,
-    /// the app derives the login endpoint https://&lt;host&gt;/sk/login from it and names the service by it.
-    /// Lower-cased; must be a bare ASCII host (<see cref="SkLogin.SiteHostRegex"/>). Exactly one of Site and Target.</summary>
+    /// <summary>The site: its host (api.example.com), optionally followed by a path when the application does not
+    /// own the root of the host (example.com/my_application). The QR carries site=&lt;site&gt;&amp;address=&lt;sk1…&gt;,
+    /// the app derives the login endpoint https://&lt;site&gt;/sk/login from it and names the service by it.
+    /// The form is checked by <see cref="SkLogin.NormalizeSite"/>. Exactly one of Site and Target.</summary>
     public string? Site { get; init; }
     /// <summary>An embedded target id instead of a site: an app that Secret Keeper knows by name
     /// (its URL and server address are built in). Exactly one of Site and Target.</summary>
@@ -103,15 +104,39 @@ public static class SkLogin
     public const int Version = 1;
     public const string AuthUrl = "https://secretkeeper.net/auth";
     public const string AuthSchemeUrl = "sk://auth";
-    /// <summary>Path the app posts login envelopes to, below the site host from the QR.</summary>
+    /// <summary>Path the app posts login envelopes to, below the site from the QR.</summary>
     public const string LoginPath = "/sk/login";
-    /// <summary>The host form the app accepts in site (lib/services/sk_login.dart): ASCII labels of letters,
-    /// digits and hyphens, at least one dot, no scheme, port or path; IP literals and localhost are not
+    /// <summary>Path the app posts data request envelopes to, below the site from the QR.</summary>
+    public const string RequestPath = "/sk/request";
+    /// <summary>The host part of site as the app accepts it (lib/services/sk_login.dart): ASCII labels of letters,
+    /// digits and hyphens, at least one dot, no scheme or port; IP literals and localhost are not
     /// services. IDN hosts go in punycode.</summary>
     public static readonly Regex SiteHostRegex = new(@"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$", RegexOptions.Compiled);
+    /// <summary>The optional path part of site, with its leading slash: segments of letters, digits and . _ ~ -,
+    /// no . or .. segment, no trailing slash, no percent-encoding, no query.</summary>
+    public static readonly Regex SitePathRegex = new(@"^(?:/(?!\.{1,2}(?:/|$))[A-Za-z0-9._~-]+)+$", RegexOptions.Compiled);
+    /// <summary>Longest path part of site, the leading slash included.</summary>
+    public const int MaxSitePathLength = 64;
     public static readonly TimeSpan DefaultSidTtl = TimeSpan.FromMinutes(2);
     public const int MaxCodeAttempts = 5;
     internal const int CodeLength = 6;
+
+    /// <summary>
+    /// site in the form the app accepts, or null: a host (<see cref="SiteHostRegex"/>, lower-cased), optionally
+    /// followed by a path (<see cref="SitePathRegex"/>, at most <see cref="MaxSitePathLength"/> characters, case
+    /// kept) for an application that does not own the root of the host. The endpoints are
+    /// https://&lt;site&gt;/sk/login and https://&lt;site&gt;/sk/request (protocol § 4.5).
+    /// </summary>
+    public static string? NormalizeSite(string? raw)
+    {
+        var site = raw?.Trim() ?? string.Empty;
+        var slash = site.IndexOf('/');
+        var host = (slash < 0 ? site : site[..slash]).ToLowerInvariant();
+        var path = slash < 0 ? string.Empty : site[slash..];
+        if (!SiteHostRegex.IsMatch(host)) return null;
+        if (path.Length > 0 && (path.Length > MaxSitePathLength || !SitePathRegex.IsMatch(path))) return null;
+        return host + path;
+    }
 
     /// <summary>meta of login envelopes; challenge is written only for v2 so that v1 envelopes stay unchanged.</summary>
     public static string LoginMeta(string target, string type, string sid, int challenge = Context.ChallengeV1)
@@ -145,29 +170,21 @@ public sealed class SkLogin<TUser>
     private readonly Describe _describe;
     private readonly Func<long> _now;
     private readonly Dictionary<Lang, Messages> _messages;
-    private readonly HashSet<string> _accepted;
+    private readonly Service _service;
 
-    /// <summary>The service id every envelope's meta.data.target must carry: the site host or the embedded id.</summary>
-    public string Target { get; }
-    /// <summary>The site host when configured with Site, otherwise null (embedded target).</summary>
-    public string? Site { get; }
+    /// <summary>The service id every envelope's meta.data.target must carry: the site or the embedded id.</summary>
+    public string Target => _service.Id;
+    /// <summary>The site (host, with its path if any) when configured with Site, otherwise null (embedded target).</summary>
+    public string? Site => _service.Site;
     public TimeSpan Ttl { get; }
     public string ServerAddress => _identity.Address;
     public IReadOnlyDictionary<Lang, Messages> Messages => _messages;
 
-    /// <exception cref="ArgumentException">neither or both of Site and Target are set, or Site is not a bare host</exception>
+    /// <exception cref="ArgumentException">neither or both of Site and Target are set, or Site is not in the form the app accepts</exception>
     public SkLogin(SkLoginOptions<TUser> options)
     {
         _identity = options.Identity;
-        var site = options.Site?.Trim().ToLowerInvariant();
-        var target = options.Target?.Trim();
-        if (string.IsNullOrEmpty(site) == string.IsNullOrEmpty(target))
-            throw new ArgumentException("SkLogin: set exactly one of Site (the host) or Target (an embedded id)", nameof(options));
-        if (!string.IsNullOrEmpty(site) && !SkLogin.SiteHostRegex.IsMatch(site))
-            throw new ArgumentException($"SkLogin: Site must be a bare ASCII host (no scheme, port or path; IDN in punycode), got \"{options.Site}\"", nameof(options));
-        Site = string.IsNullOrEmpty(site) ? null : site;
-        Target = Site ?? target!;
-        _accepted = new HashSet<string>(options.LegacyTargets ?? Array.Empty<string>()) { Target };
+        _service = new Service(options.Site, options.Target, options.LegacyTargets, nameof(options));
         _access = options.Access;
         Ttl = options.Ttl;
         _now = options.Now ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
@@ -184,45 +201,23 @@ public sealed class SkLogin<TUser>
     /// <summary>Step 1: a new request; <paramref name="ctx"/> is the browser that opened it.</summary>
     public async Task<InitResult> InitAsync(RequestContext? ctx = null, CancellationToken ct = default)
     {
-        var sid = Base64Url(RandomNumberGenerator.GetBytes(24));
+        var sid = Wire.NewSid();
         var createdAt = _now();
-        var expiresAt = createdAt + (long)Ttl.TotalMilliseconds;
+        var expiresAt = createdAt + Wire.Ms(Ttl);
         await SaveAsync(new Pending<TUser> { Sid = sid, CreatedAt = createdAt, ExpiresAt = expiresAt, State = PendingState.New, Ctx = ctx }, ct);
-        var query = Site is null
-            ? $"v={SkLogin.Version}&sid={Uri.EscapeDataString(sid)}&target={Uri.EscapeDataString(Target)}"
-            : $"v={SkLogin.Version}&sid={Uri.EscapeDataString(sid)}&site={Uri.EscapeDataString(Site)}&address={Uri.EscapeDataString(ServerAddress)}";
-        return new InitResult(sid, $"{SkLogin.AuthUrl}?{query}", $"{SkLogin.AuthSchemeUrl}?{query}", expiresAt, (long)Ttl.TotalMilliseconds);
+        var query = _service.Query(sid, ServerAddress);
+        return new InitResult(sid, $"{SkLogin.AuthUrl}?{query}", $"{SkLogin.AuthSchemeUrl}?{query}", expiresAt, Wire.Ms(Ttl));
     }
 
     /// <summary>meta.data.target of an incoming envelope is for this service (Target or one of LegacyTargets).</summary>
-    public bool Accepts(string? target) => target is not null && _accepted.Contains(target);
+    public bool Accepts(string? target) => _service.Accepts(target);
 
     /// <summary>Steps 3-4: an envelope from the app (request, code or cancel). <paramref name="lang"/>: language of the refusal message.</summary>
     /// <exception cref="LoginException">status, code and message for the JSON error</exception>
     public async Task<EnvelopeReply> HandleEnvelopeAsync(string body, Lang lang = Lang.En, CancellationToken ct = default)
     {
-        string armored;
-        try
-        {
-            armored = Envelope.ExtractArmor(body);
-        }
-        catch (FormatException)
-        {
-            throw new LoginException(400, RefusalCode.BadEnvelope, "body is not a Secret Keeper envelope");
-        }
-        EnvelopeContent content;
-        try
-        {
-            content = Envelope.Decrypt(_identity.X25519Private, armored);
-        }
-        catch (FormatException)
-        {
-            throw new LoginException(400, RefusalCode.BadEnvelope, "envelope is not addressed to this server or is damaged");
-        }
-        // After a successful decryption the address from the header is authenticated:
-        // the slot KEK includes an ECDH with the sender's static key.
-        var sender = Envelope.SenderAddress(armored);
-        var meta = ParseMeta(content.Meta);
+        var (sender, content) = Wire.Open(_identity, body);
+        var meta = Wire.ParseMeta(content.Meta, _service);
         var entry = await LiveAsync(meta.Sid, ct);
 
         switch (meta.Type)
@@ -233,8 +228,8 @@ public sealed class SkLogin<TUser>
                     throw new LoginException(409, RefusalCode.InProgress, "this sign-in request is already in progress");
                 entry.State = PendingState.Challenged;
                 entry.Sender = sender;
-                entry.Code = GenerateCode();
-                entry.ExpiresAt = _now() + (long)Ttl.TotalMilliseconds;
+                entry.Code = Wire.GenerateCode();
+                entry.ExpiresAt = _now() + Wire.Ms(Ttl);
                 var (plaintext, cv) = Context.ChallengePlaintext(entry.Code, entry.Ctx, lang, meta.Challenge, _describe);
                 var challenge = Envelope.Encrypt(_identity, sender, plaintext, SkLogin.LoginMeta(Target, "sk-login-challenge", entry.Sid, cv), _now());
                 await SaveAsync(entry, ct);
@@ -285,7 +280,7 @@ public sealed class SkLogin<TUser>
     {
         var entry = await _store.GetAsync(sid, ct);
         var now = _now();
-        var ttl = (long)Ttl.TotalMilliseconds;
+        var ttl = Wire.Ms(Ttl);
         if (entry is null || entry.ExpiresAt + ttl < now || entry.State == PendingState.Used) return new PollResult<TUser>("expired");
         var open = entry.State is PendingState.New or PendingState.Challenged;
         if (open && entry.ExpiresAt < now) return new PollResult<TUser>("expired");
@@ -300,19 +295,10 @@ public sealed class SkLogin<TUser>
 
     private async Task CheckCodeAsync(Pending<TUser> entry, string code, CancellationToken ct)
     {
-        var expected = Encoding.UTF8.GetBytes(entry.Code ?? string.Empty);
-        var given = Encoding.UTF8.GetBytes(code.Trim());
-        var ok = given.Length == expected.Length && CryptographicOperations.FixedTimeEquals(given, expected);
-        if (!ok)
+        if (!Wire.CodeMatches(entry.Code, code))
         {
             entry.CodeAttempts += 1;
-            if (entry.CodeAttempts >= SkLogin.MaxCodeAttempts)
-            {
-                await _store.DeleteAsync(entry.Sid, ct);
-                throw new LoginException(410, RefusalCode.CodeInvalid, "too many wrong codes, request a new QR");
-            }
-            await SaveAsync(entry, ct);
-            throw new LoginException(400, RefusalCode.CodeInvalid, "wrong code");
+            await Wire.WrongCodeAsync(entry.CodeAttempts, () => _store.DeleteAsync(entry.Sid, ct), () => SaveAsync(entry, ct));
         }
         entry.Code = null;
     }
@@ -338,50 +324,5 @@ public sealed class SkLogin<TUser>
 
     /// <summary>The entry lives one TTL past its deadline: the browser still has to pick up a resolved request.</summary>
     private Task SaveAsync(Pending<TUser> entry, CancellationToken ct) =>
-        _store.SetAsync(entry, TimeSpan.FromMilliseconds(Math.Max(0, entry.ExpiresAt + (long)Ttl.TotalMilliseconds - _now())), ct);
-
-    private (string Type, string Sid, int Challenge) ParseMeta(string? raw)
-    {
-        if (string.IsNullOrEmpty(raw)) throw new LoginException(400, RefusalCode.BadMeta, "envelope has no meta");
-        JsonDocument doc;
-        try
-        {
-            doc = JsonDocument.Parse(raw);
-        }
-        catch (JsonException)
-        {
-            throw new LoginException(400, RefusalCode.BadMeta, "envelope meta is not JSON");
-        }
-        using (doc)
-        {
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String
-                || !root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
-                || !data.TryGetProperty("sid", out var sid) || sid.ValueKind != JsonValueKind.String)
-                throw new LoginException(400, RefusalCode.BadMeta, "envelope meta lacks type or sid");
-            var targetOk = data.TryGetProperty("target", out var target) && target.ValueKind == JsonValueKind.String && Accepts(target.GetString());
-            var versionOk = data.TryGetProperty("v", out var v) && NumberOf(v) == SkLogin.Version;
-            if (!targetOk || !versionOk)
-                throw new LoginException(400, RefusalCode.BadMeta, "envelope is meant for another service or protocol version");
-            var challenge = data.TryGetProperty("challenge", out var c) ? Context.ChallengeVersion(c) : Context.ChallengeV1;
-            return (type.GetString()!, sid.GetString()!, challenge);
-        }
-    }
-
-    private static int? NumberOf(JsonElement e) => e.ValueKind switch
-    {
-        JsonValueKind.Number when e.TryGetInt32(out var n) => n,
-        JsonValueKind.String when int.TryParse(e.GetString(), out var s) => s,
-        _ => null,
-    };
-
-    private static string GenerateCode()
-    {
-        var sb = new StringBuilder(SkLogin.CodeLength);
-        for (var i = 0; i < SkLogin.CodeLength; i++) sb.Append((char)('0' + RandomNumberGenerator.GetInt32(10)));
-        return sb.ToString();
-    }
-
-    private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        _store.SetAsync(entry, TimeSpan.FromMilliseconds(Math.Max(0, entry.ExpiresAt + Wire.Ms(Ttl) - _now())), ct);
 }

@@ -4,7 +4,7 @@
     <TargetFrameworks>net7.0;net8.0</TargetFrameworks>
     <RootNamespace>Paymastech.SkLogin</RootNamespace>
     <PackageId>Paymastech.SkLogin</PackageId>
-    <Description>Sign in with Secret Keeper: protocol core (envelopes, two-step challenge, pending store), framework-agnostic.</Description>
+    <Description>Sign in with Secret Keeper and data requests from its vault: protocol core (envelopes, two-step challenge, request stores), framework-agnostic.</Description>
     <PackageTags>secret-keeper;authentication;passwordless;qr-login</PackageTags>
   </PropertyGroup>
 

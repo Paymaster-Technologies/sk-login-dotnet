@@ -1,9 +1,10 @@
 # Paymastech.SkLogin.AspNetCore
 
 Sign in with Secret Keeper for ASP.NET Core (`net7.0`, `net8.0`). `AddSkLogin`
-registers the service, `MapSkLogin` mounts `POST /sk/login` for the Secret
-Keeper app (the app derives it from the site host in the QR) and the `init`,
-`status`, `code` and `target` endpoints for the browser widget under a prefix
+registers the service, `MapSkLogin` mounts `POST /sk/login` and
+`POST /sk/request` for the Secret Keeper app (the app derives them from the
+site in the QR) and the `init`, `status`, `code`, `target`, `request/init`
+and `request/status` endpoints for the browser widget under a prefix
 (`/api/sk` by default).
 
 ```csharp
@@ -13,7 +14,7 @@ builder.Services.AddSkLogin<User>(o =>
     o.Target = new SkLoginTarget
     {
         Site = "api.example.com",            // your public host: goes into the QR with the server address
-        PublicUrl = "https://api.example.com",
+                                             // "example.com/my_application" for an application below the root of its host
     };
     o.Access = async address =>
     {
@@ -25,6 +26,12 @@ builder.Services.AddSkLogin<User>(o =>
         await http.SignInAsync(principalFor(user));
         return new { userId = user.Id };
     };
+    // Optional: data requests (a card, a login, personal data from the user's vault for a form).
+    o.DataRequest = new SkDataRequestServiceOptions
+    {
+        Owner = http => ValueTask.FromResult(
+            http.Request.Cookies.TryGetValue("session", out var token) ? SkDataRequest.OwnerKey(token) : null),
+    };
 });
 
 app.MapSkLogin<User>("/api/sk");
@@ -33,5 +40,6 @@ app.MapSkLogin<User>("/api/sk");
 Browser side: the `@paymastech/sk-login-widget` widget (npm, or a single JS
 file with no framework) from [Paymaster-Technologies/sk-login](https://github.com/Paymaster-Technologies/sk-login).
 
-Full description of options, HTTP API, error codes, how the app finds your
-server and running on multiple replicas: [repository README](https://github.com/Paymaster-Technologies/sk-login-dotnet#readme).
+Full description of options, HTTP API, error codes, data requests, how the
+app finds your server (a site with a path included) and running on
+multiple replicas: [repository README](https://github.com/Paymaster-Technologies/sk-login-dotnet#readme).

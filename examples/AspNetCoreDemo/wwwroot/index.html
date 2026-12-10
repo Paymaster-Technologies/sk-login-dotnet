@@ -9,27 +9,42 @@
   button { font: inherit; padding: 10px 18px; border-radius: 10px; border: 0; background: #326afb; color: #fff; cursor: pointer; }
   code { background: #f1f1f3; padding: 2px 6px; border-radius: 6px; word-break: break-all; }
   .muted { color: #666; }
+  input { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid #ccc; }
   @media (prefers-color-scheme: dark) { body { background: #010102; color: #fafaff; } code { background: #2c2c30; } }
 </style>
 </head>
 <body>
 <h1>Sign in with Secret Keeper</h1>
 <p id="who" class="muted">Checking session…</p>
-<p><button id="login" type="button">Sign in</button> <a id="logout" href="/logout" hidden>Sign out</a></p>
-<p class="muted">Service description: <a href="/api/sk/target">/api/sk/target</a></p>
+<p><button id="login" type="button">Sign in</button> <a id="logout" href="logout" hidden>Sign out</a></p>
+<p class="muted">Service description: <a href="api/sk/target">api/sk/target</a></p>
 <p id="result" class="muted"></p>
 
-<script src="/sk-login-widget.js"></script>
+<h2>Card form</h2>
+<p class="muted">A data request from the vault (protocol § 4.6): the app sends the record, the fields fill in.
+  The form needs no sign-in, as a payment page does. The CVV is the exception: Secret Keeper never sends
+  it to a site, the payer types it.</p>
+<p><button id="fill" type="button">Fill from Secret Keeper</button></p>
+<p><label>Holder <input id="holder" autocomplete="off"></label></p>
+<p><label>Card number <input id="pan" autocomplete="off"></label></p>
+<p><label>Expiry <input id="exp" autocomplete="off" size="6"></label> <label>CVV <input id="cvv" autocomplete="off" size="4"></label></p>
+<p id="filled" class="muted"></p>
+
+<!-- Every URL here is relative: the page works at the root of the host and below it (SK_PATH_BASE). -->
+<script src="sk-login-widget.js"></script>
 <script>
   const who = document.getElementById('who');
   const logout = document.getElementById('logout');
   const result = document.getElementById('result');
-  fetch('/me').then((r) => r.json()).then(({ user }) => {
+  const filled = document.getElementById('filled');
+  // The widget takes an absolute path: the folder of this page plus the route prefix.
+  const apiBase = new URL('api/sk', location.href).pathname;
+  fetch('me').then((r) => r.json()).then(({ user }) => {
     who.textContent = user ? 'You are signed in as ' + user.address : 'You are not signed in.';
     logout.hidden = !user;
   });
   const login = SkLoginWidget.mountSkLogin({
-    apiBase: '/api/sk',
+    apiBase,
     lang: 'en',
     onSuccess: (extra) => {
       result.textContent = 'Signed in: ' + JSON.stringify(extra);
@@ -39,6 +54,19 @@
     onCancelled: () => { result.textContent = 'Cancelled in the app'; },
   });
   document.getElementById('login').addEventListener('click', () => login.open());
+
+  const fill = SkLoginWidget.mountSkRequest({
+    apiBase,
+    lang: 'en',
+    onFilled: ({ values, sender }) => {
+      for (const key of ['holder', 'pan', 'exp']) document.getElementById(key).value = values[key] ?? '';
+      document.getElementById('cvv').focus();
+      filled.textContent = 'Filled from ' + sender;
+    },
+    onCancelled: () => { filled.textContent = 'Cancelled in the app'; },
+  });
+  // Only what the form has fields for: the billing address is not asked.
+  document.getElementById('fill').addEventListener('click', () => fill.open('card-details', { fields: ['holder', 'pan', 'exp'] }));
 </script>
 </body>
 </html>

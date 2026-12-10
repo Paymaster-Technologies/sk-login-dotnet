@@ -16,6 +16,8 @@ public sealed record Messages
 {
     /// <summary>The address is proven but there is no access. One message for all reasons.</summary>
     public required string AccessDenied { get; init; }
+    /// <summary>Data request: the app sent a record of another kind than the QR asked for, or values that are not a record.</summary>
+    public required string KindMismatch { get; init; }
     public required string From { get; init; }
     public required string Ip { get; init; }
     public required string Browser { get; init; }
@@ -24,6 +26,7 @@ public sealed record Messages
     public static readonly Messages Ru = new()
     {
         AccessDenied = "Вход подтверждён, доступ пока не открыт. Если вас здесь ждут, следующий вход пройдёт.",
+        KindMismatch = "Сайт запрашивал другой тип данных. Обновите QR-код и попробуйте ещё раз.",
         From = "Откуда",
         Ip = "IP-адрес",
         Browser = "Браузер",
@@ -33,6 +36,7 @@ public sealed record Messages
     public static readonly Messages En = new()
     {
         AccessDenied = "Sign-in confirmed, but access is not open yet. If you are expected here, your next sign-in will go through.",
+        KindMismatch = "The site asked for a different kind of data. Refresh the QR code and try again.",
         From = "Location",
         Ip = "IP address",
         Browser = "Browser",

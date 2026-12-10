@@ -12,12 +12,35 @@ namespace Paymastech.SkLogin.AspNetCore;
 /// </summary>
 public delegate ValueTask<object?> OnAuthenticated<TUser>(TUser user, HttpContext http);
 
+/// <summary>
+/// Which page session a data request belongs to: a key of that session (for example
+/// <see cref="SkDataRequest.OwnerKey"/> over the session cookie). Only this owner receives the values on
+/// request/status. null means no session: the routes answer 401.
+/// </summary>
+public delegate ValueTask<string?> DataRequestOwner(HttpContext http);
+
+/// <summary>Data requests from the Secret Keeper vault (protocol § 4.6). Without this option the data
+/// request routes answer 404 not-configured.</summary>
+public sealed class SkDataRequestServiceOptions
+{
+    public required DataRequestOwner Owner { get; set; }
+    /// <summary>Request store; in-process memory by default (single replica).</summary>
+    public IDataRequestStore? Store { get; set; }
+    /// <summary>Request lifetime; the sign-in <see cref="SkLoginServiceOptions{TUser}.Ttl"/> by default.</summary>
+    public TimeSpan? Ttl { get; set; }
+    /// <summary>Body limit of POST /sk/request; a vault record is a few kilobytes.</summary>
+    public int MaxBodyBytes { get; set; } = 64 * 1024;
+}
+
 /// <summary>Who the service is to the app. Exactly one of <see cref="Site"/> and <see cref="Id"/>.</summary>
 public sealed class SkLoginTarget
 {
-    /// <summary>The site's host (for example api.example.com). The QR carries site=&lt;host&gt;&amp;address=&lt;sk1…&gt;
-    /// and the app posts envelopes to https://&lt;host&gt;/sk/login, so that path must be served on this host
-    /// (MapSkLogin maps it). Lower-cased; a bare ASCII host, IDN in punycode.</summary>
+    /// <summary>The site: its host (for example api.example.com), optionally followed by a path when the
+    /// application does not own the root of the host (example.com/my_application: an IIS virtual
+    /// application, UsePathBase, a reverse proxy location). The QR carries site=&lt;site&gt;&amp;address=&lt;sk1…&gt;
+    /// and the app posts envelopes to https://&lt;site&gt;/sk/login and https://&lt;site&gt;/sk/request, so those
+    /// URLs must reach the routes MapSkLogin maps at the root of the application. The host is lower-cased
+    /// (bare ASCII, IDN in punycode); the form is checked by <see cref="SkLogin.NormalizeSite"/>.</summary>
     public string? Site { get; init; }
     /// <summary>An embedded target id instead of a site: an app whose URL and server address are built into
     /// Secret Keeper. The QR then carries target=&lt;id&gt;.</summary>
@@ -25,8 +48,9 @@ public sealed class SkLoginTarget
     /// <summary>Other meta.data.target values to accept for a while: the embedded id the site had before it
     /// moved to Site (older app builds still send it, to the old login route).</summary>
     public IReadOnlyCollection<string>? LegacyTargets { get; init; }
-    /// <summary>Public origin of the service for GET target (for example https://api.example.com);
-    /// without it, built from the request's Host and X-Forwarded-Proto.</summary>
+    /// <summary>Public origin of a service with an embedded <see cref="Id"/>, for GET target (for example
+    /// https://api.example.com); without it, built from the request's Host and X-Forwarded-Proto. A service
+    /// with <see cref="Site"/> does not need it: its URLs follow from the site.</summary>
     public string? PublicUrl { get; init; }
 }
 
@@ -51,6 +75,9 @@ public sealed class SkLoginServiceOptions<TUser>
     public bool Qr { get; set; } = true;
     /// <summary>Envelope body limit; real envelopes are a few hundred bytes.</summary>
     public int MaxBodyBytes { get; set; } = 16 * 1024;
+    /// <summary>Data requests (protocol § 4.6): POST /sk/request for the app, request/init and request/status
+    /// for the page. Off (the routes answer 404) until set.</summary>
+    public SkDataRequestServiceOptions? DataRequest { get; set; }
 
     internal SkLoginOptions<TUser> ToCore()
     {
@@ -71,5 +98,23 @@ public sealed class SkLoginServiceOptions<TUser>
             Geo = Geo,
             Messages = Messages,
         };
+    }
+
+    /// <summary>The data request core over the same identity and service as sign-in; null without <see cref="DataRequest"/>.</summary>
+    internal SkDataRequest? ToDataRequest(IdentityKeys identity)
+    {
+        if (DataRequest is null) return null;
+        return new SkDataRequest(new SkDataRequestOptions
+        {
+            Identity = identity,
+            Site = Target!.Site,
+            Target = Target.Id,
+            LegacyTargets = Target.LegacyTargets,
+            Store = DataRequest.Store,
+            Ttl = DataRequest.Ttl ?? Ttl,
+            Describe = Describe,
+            Geo = Geo,
+            Messages = Messages,
+        });
     }
 }

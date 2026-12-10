@@ -1,10 +1,11 @@
 # Paymastech.SkLogin
 
-Server side of sign-in with Secret Keeper, without any web framework dependency
-(`net7.0`, `net8.0`): envelope cryptography (X25519, XChaCha20-Poly1305,
-HKDF, BIP-39, bech32 on BouncyCastle), requests keyed by sid, a challenge with a
-6-digit code and browser context, code verification, the admission decision,
-and the request store.
+Server side of sign-in with Secret Keeper and of data requests from its
+vault, without any web framework dependency (`net7.0`, `net8.0`): envelope
+cryptography (X25519, XChaCha20-Poly1305, HKDF, BIP-39, bech32 on
+BouncyCastle), requests keyed by sid, a challenge with a 6-digit code and
+browser context, code verification, the admission decision, and the
+request stores.
 
 Ready-made adapter: `Paymastech.SkLogin.AspNetCore`. For another host, write
 an adapter on top of this package:
@@ -13,7 +14,7 @@ an adapter on top of this package:
 var sk = new SkLogin<User>(new SkLoginOptions<User>
 {
     Identity = Identity.FromMnemonic(Environment.GetEnvironmentVariable("SK_SERVER_MNEMONIC")!),
-    Site = "api.example.com",   // your public host: the QR carries it with the server address, the app posts to https://<host>/sk/login
+    Site = "api.example.com",   // your public host, or host/path for an application below its root: the QR carries it with the server address, the app posts to https://<site>/sk/login
     Access = async address => await users.Has(address) ? AccessDecision<User>.Granted(await users.Get(address)) : AccessDecision<User>.Denied("unknown"),
 });
 
@@ -33,6 +34,24 @@ var poll = await sk.PollAsync(sid);            // poll.State == "authenticated" 
 
 // POST code (browser, manual entry)
 var user = await sk.SubmitCodeAsync(sid, code); // LoginException on a wrong code or refusal
+```
+
+Data requests (a card, a login or personal data from the user's vault for
+a form) are `SkDataRequest` with the same identity and site:
+
+```csharp
+var data = new SkDataRequest(new SkDataRequestOptions { Identity = identity, Site = "api.example.com" });
+
+// POST request/init (page with a session): QR and sid; owner is a key of the page session
+var owner = SkDataRequest.OwnerKey(sessionToken);
+var init = await data.InitAsync(Kinds.CardDetails, owner, ctx, fields: new[] { "holder", "pan", "exp" });
+
+// POST /sk/request (phone, text/plain)
+var reply = await data.HandleEnvelopeAsync(bodyText, lang);
+// Challenge -> respond with reply.Armored as text/plain; Filled and Cancelled -> 204
+
+// GET request/status (page): the values are returned once, to the owner only
+var poll = await data.PollAsync(sid, owner);    // poll.State == "filled" -> poll.Values
 ```
 
 Protocol, API and how the app finds your server: [repository README](https://github.com/Paymaster-Technologies/sk-login-dotnet#readme).

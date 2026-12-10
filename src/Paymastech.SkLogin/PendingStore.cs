@@ -44,34 +44,56 @@ public interface IPendingStore<TUser>
 /// <summary>In-process memory: expired entries are swept on every access.</summary>
 public sealed class MemoryPendingStore<TUser> : IPendingStore<TUser>
 {
-    private readonly ConcurrentDictionary<string, (Pending<TUser> Entry, long DropAt)> _items = new();
-    private readonly Func<long> _now;
+    private readonly MemorySidStore<Pending<TUser>> _items;
 
     public MemoryPendingStore(Func<long>? now = null)
+    {
+        _items = new MemorySidStore<Pending<TUser>>(now);
+    }
+
+    public int Count => _items.Count;
+
+    public Task<Pending<TUser>?> GetAsync(string sid, CancellationToken ct = default) => Task.FromResult(_items.Get(sid));
+
+    public Task SetAsync(Pending<TUser> entry, TimeSpan ttl, CancellationToken ct = default)
+    {
+        _items.Set(entry.Sid, entry, ttl);
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteAsync(string sid, CancellationToken ct = default)
+    {
+        _items.Delete(sid);
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>The memory behind both default stores (sign-in and data requests): entries by sid with a drop time.</summary>
+internal sealed class MemorySidStore<T> where T : class
+{
+    private readonly ConcurrentDictionary<string, (T Entry, long DropAt)> _items = new();
+    private readonly Func<long> _now;
+
+    public MemorySidStore(Func<long>? now = null)
     {
         _now = now ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
     public int Count => _items.Count;
 
-    public Task<Pending<TUser>?> GetAsync(string sid, CancellationToken ct = default)
+    public T? Get(string sid)
     {
         Sweep();
-        return Task.FromResult(_items.TryGetValue(sid, out var item) ? item.Entry : null);
+        return _items.TryGetValue(sid, out var item) ? item.Entry : null;
     }
 
-    public Task SetAsync(Pending<TUser> entry, TimeSpan ttl, CancellationToken ct = default)
+    public void Set(string sid, T entry, TimeSpan ttl)
     {
         Sweep();
-        _items[entry.Sid] = (entry, _now() + (long)ttl.TotalMilliseconds);
-        return Task.CompletedTask;
+        _items[sid] = (entry, _now() + (long)ttl.TotalMilliseconds);
     }
 
-    public Task DeleteAsync(string sid, CancellationToken ct = default)
-    {
-        _items.TryRemove(sid, out _);
-        return Task.CompletedTask;
-    }
+    public void Delete(string sid) => _items.TryRemove(sid, out _);
 
     private void Sweep()
     {

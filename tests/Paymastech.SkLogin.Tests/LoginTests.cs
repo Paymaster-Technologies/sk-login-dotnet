@@ -107,10 +107,47 @@ public class LoginTests
         Assert.Equal("xn--bcher-kva.example", With("xn--bcher-kva.example", null).Target);
         Assert.Equal("a.b-c.example", With("a.b-c.example", null).Target);
 
-        foreach (var bad in new[] { "demo", "https://demo.example", "demo.example/sk", "demo.example:443", "localhost", "127.0.0.1", "-demo.example", "demo.example.", "b\u00fccher.example", "" })
+        foreach (var bad in new[] { "demo", "https://demo.example", "demo.example:443", "localhost", "127.0.0.1", "-demo.example", "demo.example.", "b\u00fccher.example", "" })
             Assert.Contains(bad == "" ? "exactly one of" : "bare ASCII host", Assert.Throws<ArgumentException>(() => With(bad, null)).Message);
         Assert.Contains("exactly one of", Assert.Throws<ArgumentException>(() => With(null, null)).Message);
         Assert.Contains("exactly one of", Assert.Throws<ArgumentException>(() => With("demo.example", "demo")).Message);
+    }
+
+    [Fact]
+    public async Task SiteMayCarryAPathForAnApplicationBelowTheRootOfTheHost()
+    {
+        // The host is lower-cased, the case of the path is kept: it is a part of the URL the app posts to.
+        var login = With(" Example.COM/My_Application ", null);
+        Assert.Equal("example.com/My_Application", login.Site);
+        Assert.Equal("example.com/My_Application", login.Target);
+        foreach (var good in new[] { "example.com/a", "example.com/a/b-c/d.e~f_1", "example.com/sk", "example.com/...", "example.com/" + new string('a', 63) })
+            Assert.Equal(good, SkLogin.NormalizeSite(good));
+        foreach (var bad in new[]
+                 {
+                     "example.com/", "example.com//a", "example.com/a/", "example.com/.", "example.com/..", "example.com/a/../b", "example.com/a/./b",
+                     "example.com/a%20b", "example.com/a?b=1", "example.com/a#b", "example.com/a b", "example.com/\u043f\u0443\u0442\u044c", "example.com/a\\b",
+                     "example.com:8443/a", "/a", "example.com/" + new string('a', 64),
+                 })
+        {
+            Assert.Null(SkLogin.NormalizeSite(bad));
+            Assert.Contains("bare ASCII host", Assert.Throws<ArgumentException>(() => With(bad, null)).Message);
+        }
+
+        // The QR carries the site as it is, the slash included; the same value goes to meta.data.target.
+        var init = await login.InitAsync();
+        Assert.Contains($"&site=example.com/My_Application&address={login.ServerAddress}", init.PayloadUrl);
+        Assert.Equal("example.com/My_Application", System.Web.HttpUtility.ParseQueryString(new Uri(init.PayloadUrl).Query)["site"]);
+        var app = new FakeApp(login.ServerAddress, "example.com/My_Application");
+        var (_, meta) = app.Open(await login.HandleEnvelopeAsync(app.Request(init.Sid)));
+        Assert.Equal("example.com/My_Application", meta.GetProperty("data").GetProperty("target").GetString());
+
+        // The site is compared as a whole: the bare host, another path or another case of the path is another service.
+        foreach (var other in new[] { "example.com", "example.com/other", "example.com/my_application" })
+        {
+            var next = await login.InitAsync();
+            var e = await Assert.ThrowsAsync<LoginException>(() => login.HandleEnvelopeAsync(new FakeApp(login.ServerAddress, other).Request(next.Sid)));
+            Assert.Equal(RefusalCode.BadMeta, e.Code);
+        }
     }
 
     [Fact]

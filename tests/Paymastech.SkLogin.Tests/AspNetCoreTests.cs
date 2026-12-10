@@ -75,8 +75,10 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         Assert.Equal(Site, t.GetProperty("id").GetString());
         Assert.Equal(Site, t.GetProperty("site").GetString());
         Assert.Equal(1, t.GetProperty("v").GetInt32());
-        // The app's endpoint is by convention at the root of the site, whatever the browser prefix is.
-        Assert.Equal("https://api.example.com/sk/login", t.GetProperty("url").GetString());
+        // The app's endpoint follows from the site, whatever the browser prefix and the host that answered.
+        Assert.Equal("https://demo.example/sk/login", t.GetProperty("url").GetString());
+        // Data requests are not configured here: no endpoint is promised.
+        Assert.False(t.TryGetProperty("requestUrl", out _));
         Assert.Equal(_sk.ServerAddress, t.GetProperty("serverAddress").GetString());
         Assert.Matches(@"^\d{5}( \d{5}){4}$", t.GetProperty("checkDigits").GetString());
         Assert.False(t.TryGetProperty("hub", out _));

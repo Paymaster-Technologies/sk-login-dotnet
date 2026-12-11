@@ -1,7 +1,12 @@
 # AspNetCoreDemo
 
 Minimal ASP.NET Core application with `AddSkLogin`/`MapSkLogin` and the widget:
-a page with a "Sign in" button, an in-memory cookie session, `GET /me`, `GET /logout`.
+a page with a "Sign in" button, a cookie session, a card form filled from
+the vault, `GET /me`, `GET /logout`.
+
+The page does not poll: `OnState` of the service feeds a Server-Sent Events
+stream (`GET /api/sk-events?sid=…`) and the widget asks `status` on its
+signals (`subscribe` of the transport, see `wwwroot/index.html`).
 
 ```bash
 dotnet run --project examples/AspNetCoreDemo                 # random mnemonic, http://localhost:5000
@@ -22,6 +27,19 @@ curl -X POST 'http://localhost:5000/demo/phone?sid=…&show=1'    # request only
 curl -X POST 'http://localhost:5000/demo/phone?sid=…&cancel=1'  # request + cancel
 ```
 
+Several replicas on one Redis (the requests in `Paymastech.SkLogin.Redis`,
+the demo sessions and the signals of the event stream through the same
+Redis, see `Cluster.cs`). The page may talk to one process and the app to
+another:
+
+```bash
+export REDIS_URL=redis://127.0.0.1:6379 SK_SERVER_MNEMONIC="…" DEMO_FAKE_PHONE=1
+ASPNETCORE_URLS=http://127.0.0.1:5000 dotnet run --project examples/AspNetCoreDemo &
+ASPNETCORE_URLS=http://127.0.0.1:5001 dotnet run --project examples/AspNetCoreDemo &
+# open http://127.0.0.1:5000, take the sid from the link, and let the "phone" post to the other replica
+curl -X POST 'http://127.0.0.1:5001/demo/phone?sid=…'
+```
+
 `wwwroot/sk-login-widget.js` is the built `@paymastech/sk-login-widget`
-(`sk-login-widget.global.js`, 0.5.0) from
+(`sk-login-widget.global.js`, 0.9.0) from
 [Paymaster-Technologies/sk-login](https://github.com/Paymaster-Technologies/sk-login).

@@ -10,12 +10,14 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="8.0.8" />
     <PackageReference Include="xunit" Version="2.9.0" />
+    <PackageReference Include="Xunit.SkippableFact" Version="1.4.13" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Paymastech.SkLogin\Paymastech.SkLogin.csproj" />
     <ProjectReference Include="..\..\src\Paymastech.SkLogin.AspNetCore\Paymastech.SkLogin.AspNetCore.csproj" />
+    <ProjectReference Include="..\..\src\Paymastech.SkLogin.Redis\Paymastech.SkLogin.Redis.csproj" />
   </ItemGroup>
 
   <ItemGroup>

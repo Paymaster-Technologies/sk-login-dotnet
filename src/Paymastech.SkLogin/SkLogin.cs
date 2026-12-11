@@ -76,6 +76,11 @@ public sealed class SkLoginOptions<TUser>
     public required AccessDecider<TUser> Access { get; init; }
     public IPendingStore<TUser>? Store { get; init; }
     public TimeSpan Ttl { get; init; } = SkLogin.DefaultSidTtl;
+    /// <summary>A request moved to a new state (challenged, authenticated, denied, cancelled): the moment to signal
+    /// the page over your own channel (SignalR, SSE, a bus between replicas) instead of waiting for its next poll.
+    /// The event carries no user and no session: the page still polls to pick the outcome up. Called after the
+    /// change is stored; an exception is ignored.</summary>
+    public Func<LoginStateEvent, Task>? OnState { get; init; }
     /// <summary>Context lines for challenge v2; by default IP, browser and OS, plus "Location" when Geo is given.</summary>
     public Describe? Describe { get; init; }
     public GeoLookup? Geo { get; init; }
@@ -83,6 +88,10 @@ public sealed class SkLoginOptions<TUser>
     public IReadOnlyDictionary<Lang, Messages>? Messages { get; init; }
     public Func<long>? Now { get; init; }
 }
+
+/// <param name="Sid">The request.</param>
+/// <param name="State">Its new state, as the poll names it: challenged, authenticated, denied, cancelled.</param>
+public sealed record LoginStateEvent(string Sid, string State);
 
 public sealed record InitResult(string Sid, string PayloadUrl, string SchemeUrl, long ExpiresAt, long TtlMs);
 
@@ -168,6 +177,7 @@ public sealed class SkLogin<TUser>
     private readonly AccessDecider<TUser> _access;
     private readonly IPendingStore<TUser> _store;
     private readonly Describe _describe;
+    private readonly Func<LoginStateEvent, Task>? _onState;
     private readonly Func<long> _now;
     private readonly Dictionary<Lang, Messages> _messages;
     private readonly Service _service;
@@ -183,6 +193,7 @@ public sealed class SkLogin<TUser>
     /// <exception cref="ArgumentException">neither or both of Site and Target are set, or Site is not in the form the app accepts</exception>
     public SkLogin(SkLoginOptions<TUser> options)
     {
+        _onState = options.OnState;
         _identity = options.Identity;
         _service = new Service(options.Site, options.Target, options.LegacyTargets, nameof(options));
         _access = options.Access;
@@ -204,7 +215,8 @@ public sealed class SkLogin<TUser>
         var sid = Wire.NewSid();
         var createdAt = _now();
         var expiresAt = createdAt + Wire.Ms(Ttl);
-        await SaveAsync(new Pending<TUser> { Sid = sid, CreatedAt = createdAt, ExpiresAt = expiresAt, State = PendingState.New, Ctx = ctx }, ct);
+        var entry = new Pending<TUser> { Sid = sid, CreatedAt = createdAt, ExpiresAt = expiresAt, State = PendingState.New, Ctx = ctx };
+        await _store.SetAsync(entry, Lifetime(entry), ct: ct);
         var query = _service.Query(sid, ServerAddress);
         return new InitResult(sid, $"{SkLogin.AuthUrl}?{query}", $"{SkLogin.AuthSchemeUrl}?{query}", expiresAt, Wire.Ms(Ttl));
     }
@@ -218,44 +230,50 @@ public sealed class SkLogin<TUser>
     {
         var (sender, content) = Wire.Open(_identity, body);
         var meta = Wire.ParseMeta(content.Meta, _service);
-        var entry = await LiveAsync(meta.Sid, ct);
 
         switch (meta.Type)
         {
             case "sk-login":
-            {
-                if (entry.State != PendingState.New)
-                    throw new LoginException(409, RefusalCode.InProgress, "this sign-in request is already in progress");
-                entry.State = PendingState.Challenged;
-                entry.Sender = sender;
-                entry.Code = Wire.GenerateCode();
-                entry.ExpiresAt = _now() + Wire.Ms(Ttl);
-                var (plaintext, cv) = Context.ChallengePlaintext(entry.Code, entry.Ctx, lang, meta.Challenge, _describe);
-                var challenge = Envelope.Encrypt(_identity, sender, plaintext, SkLogin.LoginMeta(Target, "sk-login-challenge", entry.Sid, cv), _now());
-                await SaveAsync(entry, ct);
-                return new EnvelopeReply.Challenge(challenge);
-            }
+                return await ChangeAsync<EnvelopeReply>(meta.Sid, entry =>
+                {
+                    if (entry.State != PendingState.New)
+                        throw new LoginException(409, RefusalCode.InProgress, "this sign-in request is already in progress");
+                    entry.State = PendingState.Challenged;
+                    entry.Sender = sender;
+                    entry.Code = Wire.GenerateCode();
+                    entry.ExpiresAt = _now() + Wire.Ms(Ttl);
+                    var (plaintext, cv) = Context.ChallengePlaintext(entry.Code, entry.Ctx, lang, meta.Challenge, _describe);
+                    var challenge = Envelope.Encrypt(_identity, sender, plaintext, SkLogin.LoginMeta(Target, "sk-login-challenge", entry.Sid, cv), _now());
+                    return Task.FromResult(Change<EnvelopeReply>.Set(() => new EnvelopeReply.Challenge(challenge)));
+                }, ct);
             case "sk-login-code":
             {
-                if (entry.State != PendingState.Challenged || entry.Sender != sender)
-                    throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this sender");
-                await CheckCodeAsync(entry, content.Text, ct);
-                // The code matched: the address is proven, so decide on admission right here so that a refusal reaches the app.
-                entry.State = PendingState.Authenticated;
-                entry.User = await AdmitAsync(entry, sender, lang, ct);
-                await SaveAsync(entry, ct);
-                return new EnvelopeReply.CodeAccepted(sender);
+                // The code matched: the address is proven, so decide on admission right here so that a refusal
+                // reaches the app. The decision is asked once, however many times the write is retried.
+                AccessDecision<TUser>? decision = null;
+                return await ChangeAsync<EnvelopeReply>(meta.Sid, async entry =>
+                {
+                    if (entry.State != PendingState.Challenged || entry.Sender != sender)
+                        throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this sender");
+                    if (!Wire.CodeMatches(entry.Code, content.Text)) return Wire.WrongCode<EnvelopeReply>(++entry.CodeAttempts);
+                    decision ??= await _access(sender);
+                    entry.Code = null;
+                    if (!decision.IsGranted) return Refuse<EnvelopeReply>(entry, decision, lang);
+                    entry.State = PendingState.Authenticated;
+                    entry.User = decision.User;
+                    return Change<EnvelopeReply>.Set(() => new EnvelopeReply.CodeAccepted(sender));
+                }, ct);
             }
             case "sk-login-cancel":
-            {
                 // Only the sender of the request may cancel, and only while we are waiting for the code.
-                if (entry.State != PendingState.Challenged || entry.Sender != sender)
-                    throw new LoginException(409, RefusalCode.InProgress, "nothing to cancel for this sender");
-                entry.State = PendingState.Cancelled;
-                entry.Code = null;
-                await SaveAsync(entry, ct);
-                return new EnvelopeReply.Cancelled();
-            }
+                return await ChangeAsync<EnvelopeReply>(meta.Sid, entry =>
+                {
+                    if (entry.State != PendingState.Challenged || entry.Sender != sender)
+                        throw new LoginException(409, RefusalCode.InProgress, "nothing to cancel for this sender");
+                    entry.State = PendingState.Cancelled;
+                    entry.Code = null;
+                    return Task.FromResult(Change<EnvelopeReply>.Set(() => new EnvelopeReply.Cancelled()));
+                }, ct);
             default:
                 throw new LoginException(400, RefusalCode.BadMeta, $"unexpected envelope type: {meta.Type}");
         }
@@ -263,19 +281,25 @@ public sealed class SkLogin<TUser>
 
     /// <summary>Code typed into the browser: the admitted user is returned immediately and the request is closed.</summary>
     /// <exception cref="LoginException">wrong code (400/410) or refusal (403)</exception>
-    public async Task<TUser> SubmitCodeAsync(string sid, string code, Lang lang = Lang.En, CancellationToken ct = default)
+    public Task<TUser> SubmitCodeAsync(string sid, string code, Lang lang = Lang.En, CancellationToken ct = default)
     {
-        var entry = await LiveAsync(sid, ct);
-        if (entry.State != PendingState.Challenged || entry.Sender is null)
-            throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this request");
-        await CheckCodeAsync(entry, code, ct);
-        entry.State = PendingState.Used;
-        var user = await AdmitAsync(entry, entry.Sender, lang, ct);
-        await _store.DeleteAsync(sid, ct);
-        return user;
+        AccessDecision<TUser>? decision = null;
+        return ChangeAsync<TUser>(sid, async entry =>
+        {
+            if (entry.State != PendingState.Challenged || entry.Sender is null)
+                throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this request");
+            if (!Wire.CodeMatches(entry.Code, code)) return Wire.WrongCode<TUser>(++entry.CodeAttempts);
+            decision ??= await _access(entry.Sender);
+            entry.Code = null;
+            if (!decision.IsGranted) return Refuse<TUser>(entry, decision, lang);
+            var user = decision.User!;
+            entry.State = PendingState.Used;
+            return Change<TUser>.Drop(() => user);
+        }, ct);
     }
 
-    /// <summary>Polling from the browser. authenticated is returned once (with the user): the request is closed.</summary>
+    /// <summary>Polling from the browser. authenticated is returned once (with the user): the request is deleted
+    /// under its revision, so of two polls with the same sid only one gets a session.</summary>
     public async Task<PollResult<TUser>> PollAsync(string sid, CancellationToken ct = default)
     {
         var entry = await _store.GetAsync(sid, ct);
@@ -286,32 +310,39 @@ public sealed class SkLogin<TUser>
         if (open && entry.ExpiresAt < now) return new PollResult<TUser>("expired");
         if (entry.State == PendingState.Authenticated)
         {
-            await _store.DeleteAsync(sid, ct);
+            // Nothing changes an admitted request but the poll that takes it.
+            if (!await _store.DeleteAsync(sid, entry.Rev, ct)) return new PollResult<TUser>("expired");
             return new PollResult<TUser>("authenticated", entry.User);
         }
         if (entry.State == PendingState.Denied) return new PollResult<TUser>("denied", default, entry.Denied);
         return new PollResult<TUser>(SkLogin.StateName(entry.State));
     }
 
-    private async Task CheckCodeAsync(Pending<TUser> entry, string code, CancellationToken ct)
+    /// <summary>The service refused a proven address: the request stays as denied for the browser, the caller
+    /// gets 403 with a message in <paramref name="lang"/>.</summary>
+    private Change<T> Refuse<T>(Pending<TUser> entry, AccessDecision<TUser> decision, Lang lang)
     {
-        if (!Wire.CodeMatches(entry.Code, code))
-        {
-            entry.CodeAttempts += 1;
-            await Wire.WrongCodeAsync(entry.CodeAttempts, () => _store.DeleteAsync(entry.Sid, ct), () => SaveAsync(entry, ct));
-        }
-        entry.Code = null;
-    }
-
-    private async Task<TUser> AdmitAsync(Pending<TUser> entry, string address, Lang lang, CancellationToken ct)
-    {
-        var decision = await _access(address);
-        if (decision.IsGranted) return decision.User!;
         entry.State = PendingState.Denied;
         entry.Denied = decision.Reason;
-        await SaveAsync(entry, ct);
         var message = decision.Message?.GetValueOrDefault(lang) ?? decision.Message?.GetValueOrDefault(Lang.En) ?? _messages[lang].AccessDenied;
-        throw new LoginException(403, RefusalCode.AccessDenied, message, decision.Reason);
+        return Change<T>.Set(() => throw new LoginException(403, RefusalCode.AccessDenied, message, decision.Reason));
+    }
+
+    /// <summary>One change of a live request, see <see cref="Wire.ChangeAsync"/>; a new state is reported to OnState.</summary>
+    private Task<T> ChangeAsync<T>(string sid, Func<Pending<TUser>, Task<Change<T>>> step, CancellationToken ct)
+    {
+        var before = PendingState.New;
+        return Wire.ChangeAsync(
+            _store,
+            () => LiveAsync(sid, ct),
+            Lifetime,
+            entry =>
+            {
+                before = entry.State;
+                return step(entry);
+            },
+            entry => entry.State == before ? Task.CompletedTask : Wire.ReportAsync(_onState, new LoginStateEvent(sid, SkLogin.StateName(entry.State))),
+            ct);
     }
 
     private async Task<Pending<TUser>> LiveAsync(string sid, CancellationToken ct)
@@ -323,6 +354,5 @@ public sealed class SkLogin<TUser>
     }
 
     /// <summary>The entry lives one TTL past its deadline: the browser still has to pick up a resolved request.</summary>
-    private Task SaveAsync(Pending<TUser> entry, CancellationToken ct) =>
-        _store.SetAsync(entry, TimeSpan.FromMilliseconds(Math.Max(0, entry.ExpiresAt + Wire.Ms(Ttl) - _now())), ct);
+    private TimeSpan Lifetime(Pending<TUser> entry) => TimeSpan.FromMilliseconds(Math.Max(0, entry.ExpiresAt + Wire.Ms(Ttl) - _now()));
 }

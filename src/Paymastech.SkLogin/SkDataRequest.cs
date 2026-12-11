@@ -71,9 +71,10 @@ public enum DataRequestState
 /// <summary>Data request keyed by sid. A flat object, serialized to JSON for an external store.
 /// The values sit in it from the app's sk-data envelope until the first poll that returns them:
 /// never log an entry and keep it no longer than the ttl the store is given.</summary>
-public sealed class DataPending
+public sealed class DataPending : ISidEntry
 {
     public required string Sid { get; set; }
+    public long Rev { get; set; }
     public required string Kind { get; set; }
     /// <summary>The request set: the keys the app may send, in dictionary order.</summary>
     public required List<string> Fields { get; set; }
@@ -94,42 +95,35 @@ public sealed class DataPending
     /// <summary>The app sent the values masked (test mode): they are not real data.</summary>
     public bool Masked { get; set; }
     public long? FilledAt { get; set; }
+
+    internal DataPending Copy() => (DataPending)MemberwiseClone();
 }
 
-/// <summary>Data request store. In-process memory by default; for several replicas implement it on top of Redis or a database.</summary>
-public interface IDataRequestStore
+/// <summary>Store of data requests, see <see cref="ISidStore{TEntry}"/>. Between the app's envelope and the
+/// page's poll an entry holds the values the user sent: a shared store must honour the ttl.</summary>
+public interface IDataRequestStore : ISidStore<DataPending>
 {
-    Task<DataPending?> GetAsync(string sid, CancellationToken ct = default);
-    /// <summary><paramref name="ttl"/>: how long until the entry must be dropped (with a margin for polling).</summary>
-    Task SetAsync(DataPending entry, TimeSpan ttl, CancellationToken ct = default);
-    Task DeleteAsync(string sid, CancellationToken ct = default);
 }
 
-/// <summary>In-process memory: expired entries are swept on every access.</summary>
+/// <summary>In-process memory: expired entries are swept on every access. Hands out and keeps copies, as a shared store does.</summary>
 public sealed class MemoryDataRequestStore : IDataRequestStore
 {
     private readonly MemorySidStore<DataPending> _items;
 
     public MemoryDataRequestStore(Func<long>? now = null)
     {
-        _items = new MemorySidStore<DataPending>(now);
+        _items = new MemorySidStore<DataPending>(entry => entry.Copy(), now);
     }
 
     public int Count => _items.Count;
 
     public Task<DataPending?> GetAsync(string sid, CancellationToken ct = default) => Task.FromResult(_items.Get(sid));
 
-    public Task SetAsync(DataPending entry, TimeSpan ttl, CancellationToken ct = default)
-    {
-        _items.Set(entry.Sid, entry, ttl);
-        return Task.CompletedTask;
-    }
+    public Task<bool> SetAsync(DataPending entry, TimeSpan ttl, long? expectedRev = null, CancellationToken ct = default) =>
+        Task.FromResult(_items.Set(entry, ttl, expectedRev));
 
-    public Task DeleteAsync(string sid, CancellationToken ct = default)
-    {
-        _items.Delete(sid);
-        return Task.CompletedTask;
-    }
+    public Task<bool> DeleteAsync(string sid, long? expectedRev = null, CancellationToken ct = default) =>
+        Task.FromResult(_items.Delete(sid, expectedRev));
 }
 
 public sealed class SkDataRequestOptions
@@ -150,6 +144,11 @@ public sealed class SkDataRequestOptions
     /// sends the values partly masked (4111 1111 1111 1111 arrives as 41** **** **** **11), so real records
     /// do not reach the stand. Off by default.</summary>
     public bool TestMode { get; init; }
+    /// <summary>A request moved to a new state (challenged, filled, cancelled): the moment to signal the page over
+    /// your own channel (SignalR, SSE, a bus between replicas) instead of waiting for its next poll. The event
+    /// carries no values: the page still polls with its session to get them, so only the owner does. Called after
+    /// the change is stored; an exception is ignored.</summary>
+    public Func<DataStateEvent, Task>? OnState { get; init; }
     /// <summary>Context lines for challenge v2; by default IP, browser and OS, plus "Location" when Geo is given.</summary>
     public Describe? Describe { get; init; }
     public GeoLookup? Geo { get; init; }
@@ -157,6 +156,11 @@ public sealed class SkDataRequestOptions
     public IReadOnlyDictionary<Lang, Messages>? Messages { get; init; }
     public Func<long>? Now { get; init; }
 }
+
+/// <param name="Sid">The request.</param>
+/// <param name="State">Its new state, as the poll names it: challenged, filled, cancelled.</param>
+/// <param name="Owner">The page session that opened the request (the key given to InitAsync), to address the signal.</param>
+public sealed record DataStateEvent(string Sid, string State, string Owner);
 
 /// <param name="Sid">One-time request id.</param>
 /// <param name="Kind">Record type.</param>
@@ -222,6 +226,7 @@ public sealed class SkDataRequest
     private readonly Service _service;
     private readonly IDataRequestStore _store;
     private readonly Describe _describe;
+    private readonly Func<DataStateEvent, Task>? _onState;
     private readonly Func<long> _now;
     private readonly Dictionary<Lang, Messages> _messages;
 
@@ -250,6 +255,7 @@ public sealed class SkDataRequest
         };
         var geo = options.Geo;
         _describe = options.Describe ?? ((ctx, lang) => Context.Describe(ctx, lang, _messages[lang], geo));
+        _onState = options.OnState;
     }
 
     /// <summary>Owner key from a session token: the token itself never sits in the store.</summary>
@@ -289,7 +295,7 @@ public sealed class SkDataRequest
         var sid = Wire.NewSid();
         var createdAt = _now();
         var expiresAt = createdAt + Wire.Ms(Ttl);
-        await SaveAsync(new DataPending
+        var entry = new DataPending
         {
             Sid = sid,
             Kind = kind,
@@ -300,7 +306,8 @@ public sealed class SkDataRequest
             State = DataRequestState.New,
             Ctx = ctx,
             Items = items?.ToList() is { Count: > 0 } lines ? lines : null,
-        }, ct);
+        };
+        await _store.SetAsync(entry, Lifetime(entry), ct: ct);
         // The link names the set only when the site listed keys (an empty list narrows nothing).
         // Commas stay literal, as the protocol writes them: the QR is smaller.
         // mode=test asks the app to mask the values.
@@ -320,17 +327,18 @@ public sealed class SkDataRequest
         // Absent only in sk-data-cancel: the cancel refers to the sid, not to a record type.
         if (meta.Type != "sk-data-cancel" && kind is null)
             throw new LoginException(400, RefusalCode.BadMeta, "envelope meta lacks kind");
-        var entry = await LiveAsync(meta.Sid, ct);
 
         if (meta.Type == "sk-data-cancel")
         {
             // As sk-login-cancel: only the request sender, only while challenged.
-            if (entry.State != DataRequestState.Challenged || entry.Sender != sender)
-                throw new LoginException(409, RefusalCode.InProgress, "nothing to cancel for this sender");
-            entry.State = DataRequestState.Cancelled;
-            entry.Code = null;
-            await SaveAsync(entry, ct);
-            return new DataReply.Cancelled();
+            return await ChangeAsync<DataReply>(meta.Sid, entry =>
+            {
+                if (entry.State != DataRequestState.Challenged || entry.Sender != sender)
+                    throw new LoginException(409, RefusalCode.InProgress, "nothing to cancel for this sender");
+                entry.State = DataRequestState.Cancelled;
+                entry.Code = null;
+                return Change<DataReply>.Set(() => new DataReply.Cancelled());
+            }, ct);
         }
 
         if (meta.Type != "sk-data-request" && meta.Type != "sk-data")
@@ -338,48 +346,54 @@ public sealed class SkDataRequest
         var texts = _messages[lang];
         // The app does not show the kind-mismatch text (it has its own "refresh the QR"), but it goes
         // out in the request language like other refusals.
-        if (kind != entry.Kind) throw new LoginException(400, RefusalCode.KindMismatch, texts.KindMismatch);
+        void SameKind(DataPending entry)
+        {
+            if (kind != entry.Kind) throw new LoginException(400, RefusalCode.KindMismatch, texts.KindMismatch);
+        }
         // The set the app declares in meta (fields) is not checked: the server takes from the values
         // only the keys it issued for the sid and ignores the rest (ParseValues). So an app build that
         // predates fields and sends the whole former dictionary still works.
 
         if (meta.Type == "sk-data-request")
         {
-            if (entry.State != DataRequestState.New)
-                throw new LoginException(409, RefusalCode.InProgress, "this data request is already in progress");
-            entry.State = DataRequestState.Challenged;
-            entry.Sender = sender;
-            entry.Code = Wire.GenerateCode();
-            entry.ExpiresAt = _now() + Wire.Ms(Ttl);
-            var (plaintext, cv) = Context.ChallengePlaintext(entry.Code, entry.Ctx, lang, meta.Challenge, _describe, entry.Items);
-            var challenge = Envelope.Encrypt(_identity, sender, plaintext, RequestMeta(Target, "sk-data-challenge", entry.Sid, entry.Kind, challenge: cv), _now());
-            await SaveAsync(entry, ct);
-            return new DataReply.Challenge(challenge);
+            return await ChangeAsync<DataReply>(meta.Sid, entry =>
+            {
+                SameKind(entry);
+                if (entry.State != DataRequestState.New)
+                    throw new LoginException(409, RefusalCode.InProgress, "this data request is already in progress");
+                entry.State = DataRequestState.Challenged;
+                entry.Sender = sender;
+                entry.Code = Wire.GenerateCode();
+                entry.ExpiresAt = _now() + Wire.Ms(Ttl);
+                var (plaintext, cv) = Context.ChallengePlaintext(entry.Code, entry.Ctx, lang, meta.Challenge, _describe, entry.Items);
+                var challenge = Envelope.Encrypt(_identity, sender, plaintext, RequestMeta(Target, "sk-data-challenge", entry.Sid, entry.Kind, challenge: cv), _now());
+                return Change<DataReply>.Set(() => new DataReply.Challenge(challenge));
+            }, ct);
         }
 
         // sk-data
-        if (entry.State != DataRequestState.Challenged || entry.Sender != sender)
-            throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this sender");
-        if (!Wire.CodeMatches(entry.Code, Wire.StringOf(meta.Data, "code") ?? string.Empty))
+        return await ChangeAsync<DataReply>(meta.Sid, entry =>
         {
-            entry.CodeAttempts += 1;
-            await Wire.WrongCodeAsync(entry.CodeAttempts, () => _store.DeleteAsync(entry.Sid, ct), () => SaveAsync(entry, ct));
-        }
-        // Malformed data does not burn the code: the app may send it again.
-        var values = ParseValues(content.Text, entry.Fields, texts);
-        entry.Code = null;
-        entry.State = DataRequestState.Filled;
-        entry.Values = values;
-        // The app says so itself: by mode=test in the link or for a demo host it knows.
-        // The page learns that the values are not real data.
-        entry.Masked = meta.Data.TryGetProperty("masked", out var masked) && masked.ValueKind == JsonValueKind.True;
-        entry.FilledAt = _now();
-        await SaveAsync(entry, ct);
-        return new DataReply.Filled(sender);
+            SameKind(entry);
+            if (entry.State != DataRequestState.Challenged || entry.Sender != sender)
+                throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this sender");
+            if (!Wire.CodeMatches(entry.Code, Wire.StringOf(meta.Data, "code") ?? string.Empty))
+                return Wire.WrongCode<DataReply>(++entry.CodeAttempts);
+            // Malformed data does not burn the code: the app may send it again.
+            var values = ParseValues(content.Text, entry.Fields, texts);
+            entry.Code = null;
+            entry.State = DataRequestState.Filled;
+            entry.Values = values;
+            // The app says so itself: by mode=test in the link or for a demo host it knows.
+            // The page learns that the values are not real data.
+            entry.Masked = meta.Data.TryGetProperty("masked", out var masked) && masked.ValueKind == JsonValueKind.True;
+            entry.FilledAt = _now();
+            return Change<DataReply>.Set(() => new DataReply.Filled(sender));
+        }, ct);
     }
 
-    /// <summary>Poll from the page. The values are returned once to the request owner and wiped.
-    /// To another session the request looks expired.</summary>
+    /// <summary>Poll from the page. The values are returned once to the request owner and wiped: the request is
+    /// deleted under its revision, so of two polls only one gets them. To another session the request looks expired.</summary>
     public async Task<DataRequestPoll> PollAsync(string sid, string owner, CancellationToken ct = default)
     {
         var entry = await _store.GetAsync(sid, ct);
@@ -388,11 +402,39 @@ public sealed class SkDataRequest
         if (open && entry.ExpiresAt < _now()) return new DataRequestPoll("expired");
         if (entry.State == DataRequestState.Filled)
         {
-            await _store.DeleteAsync(sid, ct);
+            // Nothing changes a filled request but the poll that takes it.
+            if (!await _store.DeleteAsync(sid, entry.Rev, ct)) return new DataRequestPoll("expired");
             return new DataRequestPoll("filled", Values: entry.Values!, Sender: entry.Sender!, FilledAt: entry.FilledAt!, Masked: entry.Masked);
         }
         if (entry.State == DataRequestState.Cancelled) return new DataRequestPoll("cancelled");
-        return new DataRequestPoll(entry.State == DataRequestState.New ? "new" : "challenged", ExpiresInMs: entry.ExpiresAt - _now());
+        return new DataRequestPoll(StateName(entry.State), ExpiresInMs: entry.ExpiresAt - _now());
+    }
+
+    /// <summary>The state as the poll and <see cref="DataStateEvent"/> name it.</summary>
+    public static string StateName(DataRequestState state) => state switch
+    {
+        DataRequestState.New => "new",
+        DataRequestState.Challenged => "challenged",
+        DataRequestState.Filled => "filled",
+        DataRequestState.Cancelled => "cancelled",
+        _ => "used",
+    };
+
+    /// <summary>One change of a live request, see <see cref="Wire.ChangeAsync"/>; a new state is reported to OnState.</summary>
+    private Task<T> ChangeAsync<T>(string sid, Func<DataPending, Change<T>> step, CancellationToken ct)
+    {
+        var before = DataRequestState.New;
+        return Wire.ChangeAsync(
+            _store,
+            () => LiveAsync(sid, ct),
+            Lifetime,
+            entry =>
+            {
+                before = entry.State;
+                return Task.FromResult(step(entry));
+            },
+            entry => entry.State == before ? Task.CompletedTask : Wire.ReportAsync(_onState, new DataStateEvent(sid, StateName(entry.State), entry.Owner)),
+            ct);
     }
 
     private async Task<DataPending> LiveAsync(string sid, CancellationToken ct)
@@ -404,8 +446,7 @@ public sealed class SkDataRequest
     }
 
     /// <summary>A settled request waits for the page one more TTL; the values go with it.</summary>
-    private Task SaveAsync(DataPending entry, CancellationToken ct) =>
-        _store.SetAsync(entry, TimeSpan.FromMilliseconds(Math.Max(0, entry.ExpiresAt + Wire.Ms(Ttl) - _now())), ct);
+    private TimeSpan Lifetime(DataPending entry) => TimeSpan.FromMilliseconds(Math.Max(0, entry.ExpiresAt + Wire.Ms(Ttl) - _now()));
 
     /// <summary>Step 3 text: a JSON object with string values. Only the keys of the request set are taken;
     /// any other key is ignored, whatever its value (an older app build sends the whole record, the card

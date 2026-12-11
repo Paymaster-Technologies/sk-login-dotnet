@@ -45,23 +45,29 @@ public static class Context
 
     /// <summary>
     /// Context from the incoming init request. <paramref name="remoteAddress"/> is needed
-    /// only without a proxy. <paramref name="trustForwarded"/>: the proxy appends the client
-    /// address to the end of X-Forwarded-For; without a proxy the header is ignored.
+    /// only without a proxy. <paramref name="trustForwarded"/>: a proxy appends the address it got the request
+    /// from to the end of X-Forwarded-For; without a proxy the header is ignored. <paramref name="proxies"/>:
+    /// how many of your own proxies stand in front of the process. Behind two of them (a balancer, then an
+    /// ingress) the browser is the second entry from the end; everything before it was sent by the client
+    /// itself and deserves no trust.
     /// </summary>
-    public static RequestContext FromHeaders(HeaderGetter header, string? remoteAddress, bool trustForwarded = true)
+    public static RequestContext FromHeaders(HeaderGetter header, string? remoteAddress, bool trustForwarded = true, int proxies = 1)
     {
         var platform = header("sec-ch-ua-platform");
         return new RequestContext(
-            ClientIp(trustForwarded ? header("x-forwarded-for") : null, remoteAddress),
+            ClientIp(trustForwarded ? header("x-forwarded-for") : null, remoteAddress, proxies),
             header("user-agent") ?? string.Empty,
             string.IsNullOrEmpty(platform) ? null : platform.Trim('"'));
     }
 
-    /// <summary>The last element of X-Forwarded-For, otherwise the connection address.</summary>
-    public static string ClientIp(string? forwardedFor, string? remoteAddress)
+    /// <summary>The X-Forwarded-For entry appended by the outermost of our <paramref name="proxies"/> (the last
+    /// entry for one proxy, the second from the end for two), otherwise the connection address. A chain shorter
+    /// than <paramref name="proxies"/> holds only what our proxies wrote: its first entry is the farthest
+    /// address known.</summary>
+    public static string ClientIp(string? forwardedFor, string? remoteAddress, int proxies = 1)
     {
-        var last = (forwardedFor ?? string.Empty).Split(',').Select(s => s.Trim()).LastOrDefault(s => s.Length > 0);
-        if (last is not null) return last;
+        var chain = (forwardedFor ?? string.Empty).Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+        if (chain.Count > 0) return chain[Math.Max(0, chain.Count - proxies)];
         var ip = remoteAddress ?? string.Empty;
         return ip.StartsWith("::ffff:", StringComparison.Ordinal) ? ip[7..] : ip;
     }

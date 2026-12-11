@@ -30,7 +30,7 @@ public sealed class DataRequestHttpTests
         public required string Site { get; init; }
         public IdentityKeys Phone { get; } = Identity.DeriveIdentityKeys(Identity.GenerateMnemonic());
 
-        public static async Task<Stand> StartAsync(string site = "demo.example", string? pathBase = null, bool dataRequest = true, bool testMode = false)
+        public static async Task<Stand> StartAsync(string site = "demo.example", string? pathBase = null, bool dataRequest = true, bool testMode = false, Action<SkLoginServiceOptions<User>>? configure = null)
         {
             var host = await new HostBuilder()
                 .ConfigureWebHost(web => web.UseTestServer().ConfigureServices(services =>
@@ -52,6 +52,7 @@ public sealed class DataRequestHttpTests
                                 TestMode = testMode,
                             };
                         }
+                        configure?.Invoke(o);
                     });
                 }).Configure(app =>
                 {
@@ -77,10 +78,11 @@ public sealed class DataRequestHttpTests
         }
 
         /// <summary>A request from the page: <paramref name="session"/> is its cookie, null is a page without a session.</summary>
-        public Task<HttpResponseMessage> Page(HttpMethod method, string path, string? session, object? json = null)
+        public Task<HttpResponseMessage> Page(HttpMethod method, string path, string? session, object? json = null, string? forwardedFor = null)
         {
             var req = new HttpRequestMessage(method, path);
             if (session is not null) req.Headers.Add("Cookie", $"page={session}");
+            if (forwardedFor is not null) req.Headers.Add("X-Forwarded-For", forwardedFor);
             if (json is not null) req.Content = JsonContent.Create(json);
             return Client.SendAsync(req);
         }
@@ -321,5 +323,59 @@ public sealed class DataRequestHttpTests
         var cancelMeta = JsonSerializer.Serialize(new Dictionary<string, object> { ["type"] = "sk-data-cancel", ["data"] = new Dictionary<string, object> { ["target"] = stand.Site, ["v"] = 1, ["sid"] = sid } });
         Assert.Equal(HttpStatusCode.NoContent, (await stand.Post("/sk/request", cancelMeta)).StatusCode);
         Assert.Equal("cancelled", (await Json(await stand.Page(HttpMethod.Get, $"/api/sk/request/status?sid={sid}", "session-a"))).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task ClusterSetupStateEventsForAPushChannelAndTheBrowserIpBehindTwoProxies()
+    {
+        var events = new List<object>();
+        await using var stand = await Stand.StartAsync(configure: o =>
+        {
+            o.OnState = change =>
+            {
+                events.Add(change);
+                return Task.CompletedTask;
+            };
+            o.DataRequest!.OnState = change =>
+            {
+                events.Add(change);
+                return Task.CompletedTask;
+            };
+            // A balancer, then an ingress: the browser is the second X-Forwarded-For entry from the end.
+            o.TrustedProxies = 2;
+            o.Describe = (ctx, _) => new[] { new ContextItem("IP", ctx.Ip) };
+        });
+        const string forwarded = "6.6.6.6, 2.2.2.2, 10.0.0.1";
+
+        async Task<JsonElement> Challenge(string path, string meta)
+        {
+            var res = await stand.Post(path, meta);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            return JsonDocument.Parse(Envelope.Decrypt(stand.Phone.X25519Private, await res.Content.ReadAsStringAsync()).Text).RootElement;
+        }
+        static (string?, string?)[] Items(JsonElement challenge) =>
+            challenge.GetProperty("items").EnumerateArray().Select(i => (i.GetProperty("name").GetString(), i.GetProperty("value").GetString())).ToArray();
+
+        var signIn = (await Json(await stand.Page(HttpMethod.Post, "/api/sk/init", null, forwardedFor: forwarded))).GetProperty("sid").GetString()!;
+        var asksToSignIn = await Challenge("/sk/login", SkLogin.LoginMeta(stand.Site, "sk-login", signIn, Context.ChallengeV2));
+        Assert.Equal(new (string?, string?)[] { ("IP", "2.2.2.2") }, Items(asksToSignIn));
+        var accepted = await stand.Post("/sk/login", SkLogin.LoginMeta(stand.Site, "sk-login-code", signIn), asksToSignIn.GetProperty("code").GetString()!);
+        Assert.True(accepted.IsSuccessStatusCode);
+
+        var sid = (await Json(await stand.Page(HttpMethod.Post, "/api/sk/request/init", "session-a", new { kind = "card-details" }, forwarded))).GetProperty("sid").GetString()!;
+        var asksForData = await Challenge("/sk/request", stand.Meta("sk-data-request", sid, "card-details", challenge: 2));
+        Assert.Equal(new (string?, string?)[] { ("Order", "#session-a"), ("IP", "2.2.2.2") }, Items(asksForData));
+        var filled = await stand.Post("/sk/request", stand.Meta("sk-data", sid, "card-details", asksForData.GetProperty("code").GetString()), JsonSerializer.Serialize(Card));
+        Assert.Equal(HttpStatusCode.NoContent, filled.StatusCode);
+
+        var owner = SkDataRequest.OwnerKey("session-a");
+        Assert.Equal(
+            new object[]
+            {
+                new LoginStateEvent(signIn, "challenged"), new LoginStateEvent(signIn, "authenticated"),
+                new DataStateEvent(sid, "challenged", owner), new DataStateEvent(sid, "filled", owner),
+            },
+            events);
+        Assert.DoesNotContain("4111", JsonSerializer.Serialize(events));
     }
 }

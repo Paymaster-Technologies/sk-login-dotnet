@@ -17,12 +17,12 @@ internal static class XChaCha20Poly1305
     public const int NonceLength = 24;
     public const int TagLength = 16;
 
-    public static byte[] Encrypt(byte[] key, byte[] nonce, byte[] plaintext) => Process(true, key, nonce, plaintext);
+    public static byte[] Encrypt(byte[] key, byte[] nonce, byte[] plaintext, byte[]? aad = null) => Process(true, key, nonce, plaintext, aad);
 
     /// <exception cref="InvalidCipherTextException">tag mismatch</exception>
-    public static byte[] Decrypt(byte[] key, byte[] nonce, byte[] ciphertext) => Process(false, key, nonce, ciphertext);
+    public static byte[] Decrypt(byte[] key, byte[] nonce, byte[] ciphertext, byte[]? aad = null) => Process(false, key, nonce, ciphertext, aad);
 
-    private static byte[] Process(bool forEncryption, byte[] key, byte[] nonce, byte[] input)
+    private static byte[] Process(bool forEncryption, byte[] key, byte[] nonce, byte[] input, byte[]? aad)
     {
         if (key.Length != KeyLength) throw new ArgumentException("key must be 32 bytes", nameof(key));
         if (nonce.Length != NonceLength) throw new ArgumentException("nonce must be 24 bytes", nameof(nonce));
@@ -32,6 +32,7 @@ internal static class XChaCha20Poly1305
 
         var cipher = new ChaCha20Poly1305();
         cipher.Init(forEncryption, new AeadParameters(new KeyParameter(subkey), TagLength * 8, ietfNonce));
+        if (aad is not null) cipher.ProcessAadBytes(aad, 0, aad.Length);
         var output = new byte[cipher.GetOutputSize(input.Length)];
         var len = cipher.ProcessBytes(input, 0, input.Length, output, 0);
         len += cipher.DoFinal(output, len);

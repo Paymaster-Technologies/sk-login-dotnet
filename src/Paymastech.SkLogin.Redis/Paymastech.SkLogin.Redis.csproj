@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net7.0;net8.0</TargetFrameworks>
+    <RootNamespace>Paymastech.SkLogin.Redis</RootNamespace>
+    <PackageId>Paymastech.SkLogin.Redis</PackageId>
+    <Description>Sign in with Secret Keeper on several replicas: Redis stores for sign-in and data requests (StackExchange.Redis), atomic by revision, entries encrypted with a key derived from the server seed phrase.</Description>
+    <PackageTags>secret-keeper;authentication;passwordless;qr-login;redis</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="StackExchange.Redis" Version="2.8.16" />
+    <ProjectReference Include="..\Paymastech.SkLogin\Paymastech.SkLogin.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

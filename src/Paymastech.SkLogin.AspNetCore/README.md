@@ -41,5 +41,6 @@ Browser side: the `@paymastech/sk-login-widget` widget (npm, or a single JS
 file with no framework) from [Paymaster-Technologies/sk-login](https://github.com/Paymaster-Technologies/sk-login).
 
 Full description of options, HTTP API, error codes, data requests, how the
-app finds your server (a site with a path included) and running on
-multiple replicas: [repository README](https://github.com/Paymaster-Technologies/sk-login-dotnet#readme).
+app finds your server (a site with a path included) and running in a
+cluster (a shared request store, `Paymastech.SkLogin.Redis`, events
+instead of polling with `OnState`, the browser IP behind several proxies): [repository README](https://github.com/Paymaster-Technologies/sk-login-dotnet#readme).

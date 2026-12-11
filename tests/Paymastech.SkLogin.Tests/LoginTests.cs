@@ -4,7 +4,7 @@ using Paymastech.SkLogin.Crypto;
 namespace Paymastech.SkLogin.Tests;
 
 /// <summary>Fake app: exactly what sendSkLogin in lib/services/sk_login.dart does.</summary>
-file sealed class FakeApp
+internal sealed class FakeApp
 {
     public IdentityKeys Keys { get; } = Identity.DeriveIdentityKeys(Identity.GenerateMnemonic());
     private readonly string _server;
@@ -62,6 +62,7 @@ public class LoginTests
             Messages = b.Messages,
             Geo = b.Geo,
             Store = b.Store,
+            OnState = b.OnState,
             Now = () => _now,
         });
     }
@@ -73,6 +74,7 @@ public class LoginTests
         public IReadOnlyDictionary<Lang, Messages>? Messages;
         public GeoLookup? Geo;
         public IPendingStore<string>? Store;
+        public Func<LoginStateEvent, Task>? OnState;
     }
 
     private SkLogin<string> With(string? site, string? target, IReadOnlyCollection<string>? legacy = null) =>
@@ -409,29 +411,10 @@ public class LoginTests
         Assert.Equal(RefusalCode.SidExpired, (await Assert.ThrowsAsync<LoginException>(() => login.HandleEnvelopeAsync(unknownSid))).Code);
     }
 
-    /// <summary>A store that round-trips entries through JSON, like Redis.</summary>
-    private sealed class JsonStore : IPendingStore<string>
-    {
-        private readonly Dictionary<string, string> _items = new();
-        public Task<Pending<string>?> GetAsync(string sid, CancellationToken ct = default) =>
-            Task.FromResult(_items.TryGetValue(sid, out var json) ? JsonSerializer.Deserialize<Pending<string>>(json) : null);
-        public Task SetAsync(Pending<string> entry, TimeSpan ttl, CancellationToken ct = default)
-        {
-            Assert.True(ttl > TimeSpan.Zero);
-            _items[entry.Sid] = JsonSerializer.Serialize(entry);
-            return Task.CompletedTask;
-        }
-        public Task DeleteAsync(string sid, CancellationToken ct = default)
-        {
-            _items.Remove(sid);
-            return Task.CompletedTask;
-        }
-    }
-
     [Fact]
     public async Task WorksThroughJsonRoundTrippingStore()
     {
-        var login = Login(b => b.Store = new JsonStore());
+        var login = Login(b => b.Store = new JsonPendingStore());
         var app = new FakeApp(login.ServerAddress);
         var init = await login.InitAsync(new RequestContext("1.2.3.4", "UA", "macOS"));
         var code = app.CodeFrom(await login.HandleEnvelopeAsync(app.Request(init.Sid)), init.Sid);
@@ -439,6 +422,127 @@ public class LoginTests
         var poll = await login.PollAsync(init.Sid);
         Assert.Equal("authenticated", poll.State);
         Assert.Equal("user:" + app.Keys.Address, poll.User);
+    }
+
+    [Fact]
+    public async Task ReportsEveryNewStateWithoutTheUserAndAFailingHookFailsNothing()
+    {
+        var seen = new List<LoginStateEvent>();
+        var store = new MemoryPendingStore<string>(() => _now);
+        var login = Login(b =>
+        {
+            b.Store = store;
+            b.OnState = async change =>
+            {
+                // The change is stored by the time the hook runs.
+                Assert.Equal(change.State, SkLogin.StateName((await store.GetAsync(change.Sid))!.State));
+                seen.Add(change);
+                throw new InvalidOperationException("the bus is down");
+            };
+        });
+        var app = new FakeApp(login.ServerAddress);
+        var init = await login.InitAsync();
+        var code = app.CodeFrom(await login.HandleEnvelopeAsync(app.Request(init.Sid)), init.Sid);
+        // A wrong code changes the entry, not the state: nothing to report.
+        await Assert.ThrowsAsync<LoginException>(() => login.HandleEnvelopeAsync(app.Code(init.Sid, "000000")));
+        Assert.IsType<EnvelopeReply.CodeAccepted>(await login.HandleEnvelopeAsync(app.Code(init.Sid, code)));
+        var cancelled = await login.InitAsync();
+        await login.HandleEnvelopeAsync(app.Request(cancelled.Sid));
+        await login.HandleEnvelopeAsync(app.Cancel(cancelled.Sid));
+
+        Assert.Equal(
+            new[]
+            {
+                new LoginStateEvent(init.Sid, "challenged"), new LoginStateEvent(init.Sid, "authenticated"),
+                new LoginStateEvent(cancelled.Sid, "challenged"), new LoginStateEvent(cancelled.Sid, "cancelled"),
+            },
+            seen);
+        Assert.Equal("authenticated", (await login.PollAsync(init.Sid)).State);
+    }
+
+    // Several replicas over one store: requests for the same sid run together and each reads its own copy.
+
+    private async Task<(SkLogin<string> Login, FakeApp App, string Sid, string Code)> ChallengedOnASharedStore(Action<SkLoginOptionsBuilder>? configure = null)
+    {
+        var login = Login(b =>
+        {
+            b.Store = new JsonPendingStore();
+            configure?.Invoke(b);
+        });
+        var app = new FakeApp(login.ServerAddress);
+        var init = await login.InitAsync();
+        var code = app.CodeFrom(await login.HandleEnvelopeAsync(app.Request(init.Sid)), init.Sid);
+        return (login, app, init.Sid, code);
+    }
+
+    [Fact]
+    public async Task CountsEveryWrongCodeHoweverManyArriveTogether()
+    {
+        var (login, _, sid, code) = await ChallengedOnASharedStore();
+        var (_, refused) = await Together.Run(12, _ => login.SubmitCodeAsync(sid, "000000"));
+        var expected = Enumerable.Repeat(400, SkLogin.MaxCodeAttempts - 1).Concat(Enumerable.Repeat(404, 12 - SkLogin.MaxCodeAttempts)).Append(410).ToList();
+        expected.Sort();
+        Assert.Equal(expected, refused);
+        // The right code no longer helps: the request is gone.
+        Assert.Equal(RefusalCode.SidExpired, (await Assert.ThrowsAsync<LoginException>(() => login.SubmitCodeAsync(sid, code))).Code);
+    }
+
+    [Fact]
+    public async Task TwoPhonesScanOneQrOneGetsTheChallenge()
+    {
+        var login = Login(b => b.Store = new JsonPendingStore());
+        var phones = new[] { new FakeApp(login.ServerAddress), new FakeApp(login.ServerAddress) };
+        var init = await login.InitAsync();
+        var (done, refused) = await Together.Run(2, i => login.HandleEnvelopeAsync(phones[i].Request(init.Sid)));
+        Assert.IsType<EnvelopeReply.Challenge>(Assert.Single(done));
+        Assert.Equal(new[] { 409 }, refused);
+    }
+
+    [Fact]
+    public async Task TheRightCodeAmongWrongOnesAdmitsOnceAndAsksTheServiceOnce()
+    {
+        var asked = 0;
+        var (login, app, sid, code) = await ChallengedOnASharedStore(b => b.Access = async address =>
+        {
+            Interlocked.Increment(ref asked);
+            await Task.Yield();
+            return AccessDecision<string>.Granted("user:" + address);
+        });
+        var (done, refused) = await Together.Run(4, i => login.HandleEnvelopeAsync(app.Code(sid, i == 0 ? code : "000000")));
+        // Whatever the order, nobody else is admitted, and a miss is 400 (before the right code) or 409 (after it).
+        if (done.Count == 1) Assert.IsType<EnvelopeReply.CodeAccepted>(done[0]);
+        Assert.True(done.Count <= 1);
+        Assert.All(refused, status => Assert.Contains(status, new[] { 400, 409, 410, 404 }));
+        Assert.True(asked <= 1);
+        Assert.Equal(done.Count == 1 ? "authenticated" : refused.Contains(410) ? "expired" : "challenged", (await login.PollAsync(sid)).State);
+    }
+
+    [Fact]
+    public async Task TheAppSendsItsCodeTwiceTheSecondFindsTheRequestTaken()
+    {
+        var (login, app, sid, code) = await ChallengedOnASharedStore();
+        var (done, refused) = await Together.Run(2, _ => login.HandleEnvelopeAsync(app.Code(sid, code)));
+        Assert.IsType<EnvelopeReply.CodeAccepted>(Assert.Single(done));
+        Assert.Equal(new[] { 409 }, refused);
+    }
+
+    [Fact]
+    public async Task OneOfSeveralPollsGetsTheSession()
+    {
+        var (login, app, sid, code) = await ChallengedOnASharedStore();
+        await login.HandleEnvelopeAsync(app.Code(sid, code));
+        var (polls, _) = await Together.Run(5, _ => login.PollAsync(sid));
+        Assert.Equal("user:" + app.Keys.Address, Assert.Single(polls, poll => poll.State == "authenticated").User);
+        Assert.Equal(4, polls.Count(poll => poll.State == "expired" && poll.User is null));
+    }
+
+    [Fact]
+    public async Task TheCodeTypedInTwoTabsOpensOneSession()
+    {
+        var (login, app, sid, code) = await ChallengedOnASharedStore();
+        var (users, refused) = await Together.Run(2, _ => login.SubmitCodeAsync(sid, code));
+        Assert.Equal("user:" + app.Keys.Address, Assert.Single(users));
+        Assert.Equal(new[] { 404 }, refused);
     }
 }
 
@@ -461,6 +565,14 @@ public class ContextTests
         Assert.Equal("8.8.8.8", Context.ClientIp("1.1.1.1, 8.8.8.8", "10.0.0.1"));
         Assert.Equal("10.0.0.1", Context.ClientIp(null, "::ffff:10.0.0.1"));
         Assert.Equal("::1", Context.ClientIp("", "::1"));
+        // Behind two proxies: the browser sent "6.6.6.6" itself, the balancer appended the browser, the ingress the balancer.
+        const string chain = "6.6.6.6, 2.2.2.2, 10.0.0.1";
+        Assert.Equal("2.2.2.2", Context.ClientIp(chain, "10.0.0.2", 2));
+        Assert.Equal("10.0.0.1", Context.ClientIp(chain, "10.0.0.2"));
+        // A chain shorter than the number of proxies: nothing in it came from the client.
+        Assert.Equal("2.2.2.2", Context.ClientIp("2.2.2.2", "10.0.0.2", 2));
+        Assert.Equal("10.0.0.2", Context.ClientIp(null, "10.0.0.2", 2));
+        Assert.Equal("2.2.2.2", Context.FromHeaders(n => n == "x-forwarded-for" ? chain : null, "10.0.0.2", proxies: 2).Ip);
         var ctx = Context.FromHeaders(n => n switch { "x-forwarded-for" => "9.9.9.9", "user-agent" => "UA", "sec-ch-ua-platform" => "\"macOS\"", _ => null }, "127.0.0.1");
         Assert.Equal(new RequestContext("9.9.9.9", "UA", "macOS"), ctx);
         Assert.Equal("127.0.0.1", Context.FromHeaders(n => n == "x-forwarded-for" ? "9.9.9.9" : null, "127.0.0.1", trustForwarded: false).Ip);

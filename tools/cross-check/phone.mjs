@@ -7,23 +7,31 @@
 // and a card request.
 //
 //   dotnet run --project examples/AspNetCoreDemo            (SK_SITE, SK_PATH_BASE as needed)
-//   node tools/cross-check/phone.mjs http://127.0.0.1:5000 [/my_application]
+//   node tools/cross-check/phone.mjs http://127.0.0.1:5000 [/my_application] [http://127.0.0.1:5001]
 //
 // The first argument is where the demo listens, the second the path the
 // application is mounted under (empty for the root of the host). The script
 // posts to that local origin instead of https://<host>: everything after
 // the host comes from the site in the link.
+//
+// The third argument is another replica of the same demo (the same
+// SK_SERVER_MNEMONIC and REDIS_URL): the page then talks to the first
+// replica and the app posts its envelopes to the second, as behind a
+// balancer without stickiness. Either way the script listens to the page's
+// event stream and checks that every change of a request is signalled.
 // SK_LOGIN_CORE: path to the built core (default ../sk_login/packages/core/dist/index.js).
 
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [origin, base = ''] = process.argv.slice(2);
+const [origin, base = '', replica] = process.argv.slice(2);
 if (!origin) {
-  console.error('usage: node tools/cross-check/phone.mjs <origin> [<path of the application>]');
+  console.error('usage: node tools/cross-check/phone.mjs <origin> [<path of the application>] [<origin of another replica>]');
   process.exit(2);
 }
+/** Where the app's envelopes go: the other replica when there is one. */
+const appOrigin = replica ?? origin;
 const corePath = process.env.SK_LOGIN_CORE ?? path.resolve(import.meta.dirname, '../../../sk_login/packages/core/dist/index.js');
 const core = await import(pathToFileURL(corePath).href);
 const {
@@ -83,7 +91,39 @@ function readLink(payloadUrl, expectedPath, endpoint) {
     fields: q.get('fields')?.split(','),
     // mode=test (the server's TestMode): the app masks the values and marks its envelopes.
     masked: q.get('mode') === 'test',
-    endpoint: `${origin}${sitePath}${endpoint}`,
+    endpoint: `${appOrigin}${sitePath}${endpoint}`,
+  };
+}
+
+/** The page's event stream for a request: counts the signals. */
+function listen(sid) {
+  const abort = new AbortController();
+  let signals = 0;
+  const opened = (async () => {
+    const res = await fetch(`${page}/api/sk-events?sid=${encodeURIComponent(sid)}`, { signal: abort.signal });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^text\/event-stream/);
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    void (async () => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          signals += value.split('\n').filter((line) => line === 'data: changed').length;
+        }
+      } catch {
+        // Closed by `close`.
+      }
+    })();
+  })();
+  return {
+    opened,
+    /** Wait until `count` signals have come (a signal may cross Redis and a second replica). */
+    async expect(count) {
+      for (let i = 0; i < 40 && signals < count; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(signals, count, 'signals on the event stream of the page');
+    },
+    close: () => abort.abort(),
   };
 }
 
@@ -114,7 +154,7 @@ function openChallenge(link, body, type) {
   return code;
 }
 
-console.log(`cross-check against ${page}/ (Node core as the app, ${phone.address.slice(0, 12)}…)`);
+console.log(`cross-check against ${page}/ (Node core as the app, ${phone.address.slice(0, 12)}…)${replica ? `, the app posts to the replica ${replica}` : ''}`);
 
 // The page: its session cookie and the public description.
 assert.equal((await browser('GET', `${page}/`)).status, 200);
@@ -130,15 +170,20 @@ step(`target: site ${target.site}, ${target.url}`);
   assert.equal(link.site, target.site);
   assert.equal(link.address, target.serverAddress);
   assert.equal(init.schemeUrl, `sk://auth?${init.payloadUrl.split('?')[1]}`);
+  const events = listen(link.sid);
+  await events.opened;
 
   const first = await post(link.endpoint, seal(link, loginMeta(link.site, 'sk-login', link.sid, CHALLENGE_V2)));
   assert.equal(first.status, 200, await first.clone().text());
   const code = openChallenge(link, await first.text(), 'sk-login-challenge');
-  step(`sign-in: challenge from ${link.endpoint}`);
+  await events.expect(1);
+  step(`sign-in: challenge from ${link.endpoint}, the page is signalled`);
 
   const second = await post(link.endpoint, seal(link, loginMeta(link.site, 'sk-login-code', link.sid), code));
   assert.equal(second.status, 200, await second.clone().text());
   assert.deepEqual(await second.json(), { sent: true });
+  await events.expect(2);
+  events.close();
   const status = await (await browser('GET', `${page}/api/sk/status?sid=${link.sid}`)).json();
   assert.equal(status.state, 'authenticated');
   assert.equal(status.address, phone.address);
@@ -153,6 +198,8 @@ step(`target: site ${target.site}, ${target.url}`);
   assert.equal(link.kind, 'card-details');
   assert.deepEqual(link.fields, ['holder', 'pan', 'exp']);
   assert.deepEqual(init.fields, link.fields);
+  const events = listen(link.sid);
+  await events.opened;
 
   const { masked } = link;
   const first = await post(
@@ -161,7 +208,8 @@ step(`target: site ${target.site}, ${target.url}`);
   );
   assert.equal(first.status, 200, await first.clone().text());
   const code = openChallenge(link, await first.text(), 'sk-data-challenge');
-  step(`card request: challenge from ${link.endpoint}`);
+  await events.expect(1);
+  step(`card request: challenge from ${link.endpoint}, the page is signalled`);
 
   // The whole record with the CVV, as an app build from before `fields` sends it.
   const record = masked
@@ -172,6 +220,8 @@ step(`target: site ${target.site}, ${target.url}`);
     seal(link, requestMeta(link.site, 'sk-data', link.sid, link.kind, { fields: link.fields, code, masked }), JSON.stringify(record)),
   );
   assert.equal(second.status, 204, await second.clone().text());
+  await events.expect(2);
+  events.close();
 
   const filled = await (await browser('GET', `${page}/api/sk/request/status?sid=${link.sid}`)).json();
   assert.equal(filled.state, 'filled');

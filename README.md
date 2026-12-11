@@ -20,7 +20,8 @@ the cryptography is verified against the app with the same test vectors.
 | --- | --- |
 | [`Paymastech.SkLogin`](src/Paymastech.SkLogin) | The protocol without any web framework dependency: envelope cryptography (X25519, XChaCha20-Poly1305, BIP-39, bech32), sign-in (`SkLogin<TUser>`) and data requests (`SkDataRequest`), challenge code, verification, request stores. `net7.0`, `net8.0`. |
 | [`Paymastech.SkLogin.AspNetCore`](src/Paymastech.SkLogin.AspNetCore) | `AddSkLogin` + `MapSkLogin`: `/sk/login` and `/sk/request` for the app, browser endpoints for the widget, QR as SVG. Minimal APIs, also suitable for apps built on MVC controllers. |
-| [`examples/AspNetCoreDemo`](examples/AspNetCoreDemo) | A working application: module + widget + cookie session + a card form filled from the vault, plus a phone emulation for development. |
+| [`Paymastech.SkLogin.Redis`](src/Paymastech.SkLogin.Redis) | Request stores in Redis (StackExchange.Redis) for a service on several replicas: atomic by revision, entries encrypted with a key derived from the server seed phrase. See ["Running in a cluster"](#running-in-a-cluster). |
+| [`examples/AspNetCoreDemo`](examples/AspNetCoreDemo) | A working application: module + widget + cookie session + a card form filled from the vault, events instead of polling, optionally several replicas on one Redis, plus a phone emulation for development. |
 
 ## Quick start
 
@@ -30,7 +31,9 @@ dotnet add package Paymastech.SkLogin.AspNetCore
 
 Until the packages are published to NuGet, the `.nupkg` files are attached to the
 [release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/latest):
-download both into a folder and add it as a source
+download them into a folder (`Paymastech.SkLogin` and
+`Paymastech.SkLogin.AspNetCore`, plus `Paymastech.SkLogin.Redis` for a
+service on several replicas) and add it as a source
 (`dotnet nuget add source ./packages -n sk-login-local`).
 
 ```csharp
@@ -320,9 +323,11 @@ calls for that sid answer `expired`.
 | `Target.PublicUrl` | from `Host` and `X-Forwarded-Proto` | origin of the `url` in `GET target` for a service with `Id`; a `Site` gives its URLs itself |
 | `Access(address)` | required | `AccessDecision<T>.Granted(user)` or `.Denied(reason, message?)` |
 | `OnAuthenticated(user, HttpContext)` | | session, cookie, token; the return value goes into the JSON for the browser |
-| `Store` | `MemoryPendingStore<T>` | request store, see "Multiple replicas" |
+| `Store` | `MemoryPendingStore<T>` | request store; a shared one is required on several replicas, see "Running in a cluster" |
+| `OnState(LoginStateEvent)` | | a request changed its state (`Sid`, `State`): signal the page over your own channel instead of polling, see "Events instead of polling" |
 | `Ttl` | 2 minutes | sid lifetime |
-| `TrustProxy` | `true` | take the IP from the last `X-Forwarded-For` element |
+| `TrustProxy` | `true` | take the browser IP from `X-Forwarded-For`; `false` takes `Connection.RemoteIpAddress` (no proxy, or `UseForwardedHeaders` in the pipeline) |
+| `TrustedProxies` | 1 | how many of your own proxies stand in front: 1 takes the last `X-Forwarded-For` entry, 2 (a balancer and an ingress) the second from the end, see "Behind several proxies" |
 | `Geo(ip)` | | city and country for the context shown in the app |
 | `Describe(ctx, lang)` | built-in | custom context lines |
 | `Messages` | ru/en | override messages (for example `Messages.En with { AccessDenied = "…" }`) |
@@ -331,7 +336,8 @@ calls for that sid answer `expired`.
 | `DataRequest` | off | data requests; the fields below |
 | `DataRequest.Owner(HttpContext)` | required | key of the page session a request belongs to, null without a session |
 | `DataRequest.Items(HttpContext, kind)` | none | lines about the request for the consent screen of the app, see "What the data is for" |
-| `DataRequest.Store` | `MemoryDataRequestStore` | data request store, see "Multiple replicas" |
+| `DataRequest.Store` | `MemoryDataRequestStore` | data request store, see "Running in a cluster" |
+| `DataRequest.OnState(DataStateEvent)` | | a data request changed its state (`Sid`, `State`, `Owner`); no values in the event |
 | `DataRequest.Ttl` | `Ttl` | data request lifetime |
 | `DataRequest.TestMode` | `false` | a staging environment: the QR asks the app for masked values, see "Test mode" |
 | `DataRequest.MaxBodyBytes` | 64 KiB | envelope body limit of `/sk/request` |
@@ -342,40 +348,235 @@ PollAsync` for data requests) from your own controllers if the standard
 endpoints do not fit (for example, to finish the sign-in inside your own
 SSO pipeline).
 
-## Multiple replicas
+## Running in a cluster
 
-A request lives for 2 minutes and spans three calls from two clients (browser
-and phone). With `MemoryPendingStore` they must land on the same process.
-With several instances you need sticky sessions by `sid` or your own
-`IPendingStore<TUser>` on top of Redis or a database:
+A request lives for 2 minutes and spans several HTTP calls from two
+different clients: the browser (`init`, `status`) and the phone (the
+envelopes to `/sk/login` and `/sk/request`). The phone comes from its own
+network and knows nothing about the browser's connection, so no balancer
+rule (sticky sessions, IP hash, a cookie) can bring both to one process.
+With more than one replica the requests must live in a store all replicas
+share. The default in-memory stores are for a single process only.
+
+### Redis
+
+```bash
+dotnet add package Paymastech.SkLogin.Redis
+```
 
 ```csharp
-public interface IPendingStore<TUser>
+using Paymastech.SkLogin.Redis;
+using StackExchange.Redis;
+
+var redis = await ConnectionMultiplexer.ConnectAsync(builder.Configuration["Redis"]!);
+var identity = Identity.FromMnemonic(builder.Configuration["SK_SERVER_MNEMONIC"]!);
+
+builder.Services.AddSkLogin<User>(o =>
 {
-    Task<Pending<TUser>?> GetAsync(string sid, CancellationToken ct = default);
-    Task SetAsync(Pending<TUser> entry, TimeSpan ttl, CancellationToken ct = default);
-    Task DeleteAsync(string sid, CancellationToken ct = default);
+    o.Identity = identity;
+    o.Target = new SkLoginTarget { Site = "example.com" };
+    o.Access = access;
+    o.Store = new RedisPendingStore<User>(redis.GetDatabase(), identity);
+    o.DataRequest = new SkDataRequestServiceOptions
+    {
+        Owner = owner,
+        Store = new RedisDataRequestStore(redis.GetDatabase(), identity),
+    };
+});
+```
+
+What this gives and what it asks for:
+
+- **Writes are atomic.** Every change of a request is written under the
+  revision it was read with (one Lua script). Two replicas that handle
+  calls for the same sid at the same moment cannot both win: the limit of
+  5 code attempts holds, a second phone is refused, the session and the
+  vault record are handed to the page exactly once.
+- **Redis does not see the data.** Between the app's envelope and the
+  page's poll a data request holds what the user sent: a card number, a
+  password. The entry is encrypted with a key derived from the server seed
+  phrase; Redis keeps the sid, the revision and the time to live. After
+  the page picks the result up, the key is deleted.
+- **One seed phrase for all replicas.** The app encrypts to the address in
+  the QR, and any replica must be able to open the envelope and the stored
+  request. Every pod gets the same `SK_SERVER_MNEMONIC`.
+- **Clocks in sync.** A replica compares the deadline of a request with
+  its own clock; a skew between pods shifts the 2 minutes by as much.
+- The admitted user (`TUser`) is stored with the request until the page
+  picks the session up: it must survive `System.Text.Json`.
+
+### A store of your own
+
+Any store works (SQL, another key-value database) if it keeps this
+contract:
+
+```csharp
+public interface ISidStore<TEntry> where TEntry : class, ISidEntry   // ISidEntry: string Sid, long Rev
+{
+    Task<TEntry?> GetAsync(string sid, CancellationToken ct = default);
+    Task<bool> SetAsync(TEntry entry, TimeSpan ttl, long? expectedRev = null, CancellationToken ct = default);
+    Task<bool> DeleteAsync(string sid, long? expectedRev = null, CancellationToken ct = default);
 }
 ```
 
-`Pending<TUser>` is serialized by `System.Text.Json` as is; `SetAsync`
-is `SET sid json PX ttl`.
+`IPendingStore<TUser>` is `ISidStore<Pending<TUser>>`, `IDataRequestStore`
+is `ISidStore<DataPending>`. With `expectedRev` a write or a delete goes
+through only if the stored entry has exactly that `Rev`; otherwise nothing
+changes and the answer is `false`. The comparison and the write must be one
+atomic step of the store: `UPDATE … WHERE sid = @sid AND rev = @rev` and
+the affected row count in SQL, a script or a transaction elsewhere. A
+`GetAsync` followed by a `SetAsync` is not atomic. Without `expectedRev`
+the operation is unconditional and answers `true`. The store never changes
+`Rev` itself and drops an entry after `ttl`.
 
-Data requests have their own store, `IDataRequestStore`, of the same
-shape over `DataPending`. Between the app's envelope and the page's poll
-an entry holds the values the user sent (a card number among them): the
-external store must honour the `ttl` and must not be one that is logged
-or backed up in the clear.
+`GetAsync` returns a copy and `SetAsync` keeps one: both entries go
+through `System.Text.Json` as they are. Encrypt what you store with
+`EntrySeal` from the core (`new EntrySeal(identity).Seal(entry)` gives a
+string, `Open<TEntry>(sid, sealedEntry)` the entry back): the same
+encryption the Redis package uses. `StoreContract` in
+`tests/Paymastech.SkLogin.Tests/StoreTests.cs` is the test suite the
+built-in stores pass; run it against yours.
+
+### Events instead of polling
+
+By default the page asks `status` every 2 seconds while the popup is open.
+On a busy service that is a steady stream of calls that mostly answer
+"nothing yet". The service can tell you the moment a request changes:
+`OnState` is called after a change is stored, with `challenged` (the app
+scanned), then `authenticated` / `denied` / `cancelled` for a sign-in or
+`filled` / `cancelled` for a data request. Deliver it to the page over
+the channel you have. With SignalR:
+
+```csharp
+public sealed class SkEventsHub : Hub
+{
+    // The page watches the sid of the request it opened.
+    public Task Watch(string sid) => Groups.AddToGroupAsync(Context.ConnectionId, sid);
+}
+
+builder.Services.AddSignalR();   // on several replicas add a backplane: .AddStackExchangeRedis(…)
+builder.Services.AddSkLogin<User>((services, o) =>
+{
+    var hub = services.GetRequiredService<IHubContext<SkEventsHub>>();
+    o.OnState = change => hub.Clients.Group(change.Sid).SendAsync("changed", change.Sid);
+    o.DataRequest = new SkDataRequestServiceOptions
+    {
+        Owner = owner,
+        OnState = change => hub.Clients.Group(change.Sid).SendAsync("changed", change.Sid),
+    };
+    // …
+});
+
+app.MapHub<SkEventsHub>("/sk-events");
+```
+
+```js
+const connection = new signalR.HubConnectionBuilder().withUrl('/sk-events').withAutomaticReconnect().build();
+const started = connection.start();
+
+// (sid, onSignal) => unsubscribe: what the widget's transport takes as `subscribe`
+const subscribe = (sid, onSignal) => {
+  const onChanged = (changed) => { if (changed === sid) onSignal(); };
+  connection.on('changed', onChanged);
+  started.then(() => connection.invoke('Watch', sid));
+  return () => connection.off('changed', onChanged);
+};
+
+SkLoginWidget.mountSkRequest({
+  kind: 'card-details',
+  transport: { ...SkLoginWidget.httpRequestTransport('/api/sk'), subscribe },
+  onFilled: (values) => { /* … */ },
+});
+```
+
+The widget asks `status` when signalled, see
+["Events instead of polling"](https://github.com/Paymaster-Technologies/sk-login/tree/main/packages/widget#events-instead-of-polling)
+in the widget README.
+
+Two rules keep this as safe as polling:
+
+- **The event is only a signal.** It has no user, no session and no
+  values, and the channel must not carry them either. The page reacts by
+  calling `status` with its own session, and only the session that opened
+  the request gets the result. Whoever listens to the channel learns that
+  something happened to a sid.
+- **The signal has to reach the right replica.** The app posts to one
+  replica, the page holds its connection on another. A SignalR backplane
+  does that; with a channel of your own, publish the sid on a bus all
+  replicas listen to (Redis pub/sub, your message broker) and let each
+  replica wake the connections it holds.
+
+The [demo](examples/AspNetCoreDemo) does the same without SignalR: a
+Server-Sent Events endpoint fed by `OnState`, through Redis pub/sub when
+`REDIS_URL` is set (`Cluster.cs`). A hook that throws does not fail the
+app's call, and the widget still asks `status` every 15 seconds as a
+safety net.
+
+### Behind several proxies
+
+The app shows the user where the request came from, so the server needs
+the browser's real IP. Each of your proxies appends the address it got the
+call from to `X-Forwarded-For`. Behind one proxy the browser is the last
+entry (the default). Behind two, for example an external balancer and then
+a Kubernetes ingress, it is the second from the end: set
+`TrustedProxies = 2`. Entries further to the left were sent by the client
+and are not trusted.
+
+If the application already runs `UseForwardedHeaders` (with `KnownProxies`
+/ `KnownNetworks` and `ForwardLimit` set for your proxies), the middleware
+has put the browser's address into `Connection.RemoteIpAddress`: set
+`TrustProxy = false` so that the header is not read a second time.
+
+### A server of your own
+
+If you implement the protocol yourself instead of using these packages
+(another language, your own request model), the cryptography is the easy
+part. These are the properties the packages keep and a custom server has
+to keep too:
+
+1. **The sid is random and one-time.** At least 128 bits from a
+   cryptographic generator, a new one for every `init`. Do not reuse an id
+   you already have (an order or payment number): the sid is in the QR and
+   in the link, and whoever knows it can start the exchange from their own
+   phone. A repeated `init` for the same payment issues a new sid.
+2. **The values go to the page that asked, once.** Bind the request to the
+   page session at `init` and hand the record only to that session; then
+   wipe it. Knowing the sid alone must not be enough to read the values.
+3. **A push channel carries a signal, not the data.** If the page learns
+   about the result over a websocket, send "the request changed" and let
+   the page fetch the values with its session. A subscription by sid or by
+   an order number is not an authorization.
+4. **One phone per request, a limited number of code attempts.** The first
+   `sk-data-request` (or `sk-login`) takes the sid, a second one gets
+   `409 in-progress`. After 5 wrong codes the request is dropped. On
+   several replicas both checks must be atomic in the shared store.
+5. **Check every envelope.** `meta.data.target` is your site, `v` is 1,
+   the data envelope comes from the same sender address as the request
+   envelope, the kind is the one you asked for, and only the keys you
+   asked for are taken from the values.
+6. **Say what the data is for.** Put the lines about the request (the
+   shop, the amount, the order) into `items` of the challenge, from your
+   own data about the order and never from what the page sent. See
+   ["What the data is for"](#what-the-data-is-for).
+7. **Do not keep the values.** In memory until the hand-over, or encrypted
+   in the shared store with a short lifetime; never in logs.
+8. **A stand runs in the test mode.** `mode=test` in the link makes the
+   app send masked values, see ["Test mode"](#test-mode).
 
 ## Development
 
 ```bash
-dotnet test                                   # 75 tests: app vectors, protocol, HTTP
+dotnet test                                   # 108 tests: app vectors, protocol, stores, HTTP (10 of them need REDIS_URL)
 dotnet run --project examples/AspNetCoreDemo  # http://localhost:5000, random mnemonic
 DEMO_FAKE_PHONE=1 dotnet run --project examples/AspNetCoreDemo   # plus POST /demo/phone?sid=… and /demo/phone/data?sid=…
 SK_SITE=example.com/my_application SK_PATH_BASE=/my_application dotnet run --project examples/AspNetCoreDemo   # below the root of the host
 SK_TEST_MODE=1 dotnet run --project examples/AspNetCoreDemo   # data requests in the test mode: masked values
 node tools/cross-check/phone.mjs http://localhost:5000 [/my_application]   # the Node core as the app against the running demo
+# two replicas on one Redis: the page talks to the first, the "app" posts to the second
+REDIS_URL=redis://127.0.0.1:6379 SK_SERVER_MNEMONIC="…" ASPNETCORE_URLS=http://127.0.0.1:5000 dotnet run --project examples/AspNetCoreDemo
+REDIS_URL=redis://127.0.0.1:6379 SK_SERVER_MNEMONIC="…" ASPNETCORE_URLS=http://127.0.0.1:5001 dotnet run --project examples/AspNetCoreDemo
+node tools/cross-check/phone.mjs http://127.0.0.1:5000 "" http://127.0.0.1:5001
+REDIS_URL=redis://127.0.0.1:6379 dotnet test  # the same tests plus the Redis stores against a live Redis (skipped without it)
 dotnet pack -c Release -o ./artifacts
 ```
 
@@ -384,7 +585,8 @@ Test vectors: `tests/Paymastech.SkLogin.Tests/Fixtures/test_vectors.json`
 (envelopes recorded by the app itself). Compatibility with the Node core
 is checked with a live run, `tools/cross-check/phone.mjs`: a "phone" built
 on `@paymastech/sk-login-core` completes a sign-in and a card request
-against the running demo, at the root of the host and below it (needs a
+against the running demo, at the root of the host and below it, on one
+replica and across two, and checks that the page is signalled (needs a
 built checkout of the Node repository next to this one, or `SK_LOGIN_CORE`).
 
 ## License

@@ -147,19 +147,66 @@ internal static class Wire
         return got.Length == want.Length && CryptographicOperations.FixedTimeEquals(got, want);
     }
 
-    /// <summary>A wrong code: the request survives until the attempt limit, then it is dropped. Always throws.</summary>
+    /// <summary>A wrong code: the request survives with one more attempt on it (400) or is dropped when the
+    /// attempts ran out (410). Written under the revision, so parallel misses are all counted.</summary>
     /// <param name="attempts">Wrong codes so far, this one included.</param>
-    /// <param name="drop">Deletes the request (the limit is reached).</param>
-    /// <param name="keep">Saves the request with the new attempt count.</param>
-    /// <exception cref="LoginException">400 code-invalid, 410 on the last attempt</exception>
-    public static async Task WrongCodeAsync(int attempts, Func<Task> drop, Func<Task> keep)
+    public static Change<T> WrongCode<T>(int attempts) =>
+        attempts >= SkLogin.MaxCodeAttempts
+            ? Change<T>.Drop(() => throw new LoginException(410, RefusalCode.CodeInvalid, "too many wrong codes, request a new QR"))
+            : Change<T>.Set(() => throw new LoginException(400, RefusalCode.CodeInvalid, "wrong code"));
+
+    /// <summary>
+    /// One change of a stored request: read (<paramref name="load"/> throws when the request is gone), let
+    /// <paramref name="step"/> check the state and change the entry, write under the revision that was read. When
+    /// another request got to the entry first, the whole thing runs again on the fresh entry, and the step then
+    /// sees the new state (and usually refuses). <paramref name="saved"/> is called after a set that went through.
+    /// </summary>
+    public static async Task<T> ChangeAsync<TEntry, T>(
+        ISidStore<TEntry> store,
+        Func<Task<TEntry>> load,
+        Func<TEntry, TimeSpan> lifetime,
+        Func<TEntry, Task<Change<T>>> step,
+        Func<TEntry, Task> saved,
+        CancellationToken ct) where TEntry : class, ISidEntry
     {
-        if (attempts >= SkLogin.MaxCodeAttempts)
+        while (true)
         {
-            await drop();
-            throw new LoginException(410, RefusalCode.CodeInvalid, "too many wrong codes, request a new QR");
+            var entry = await load();
+            var read = entry.Rev;
+            var change = await step(entry);
+            entry.Rev = read + 1;
+            if (change.Delete)
+            {
+                if (await store.DeleteAsync(entry.Sid, read, ct)) return change.Done();
+            }
+            else if (await store.SetAsync(entry, lifetime(entry), read, ct))
+            {
+                await saved(entry);
+                return change.Done();
+            }
         }
-        await keep();
-        throw new LoginException(400, RefusalCode.CodeInvalid, "wrong code");
     }
+
+    /// <summary>Tell the service that a request changed its state. A failing hook must not fail the app's
+    /// request: the page still learns the state by polling.</summary>
+    public static async Task ReportAsync<TEvent>(Func<TEvent, Task>? hook, TEvent change)
+    {
+        if (hook is null) return;
+        try
+        {
+            await hook(change);
+        }
+        catch (Exception)
+        {
+            // The hook's own trouble (a bus that is down): log it inside the hook.
+        }
+    }
+}
+
+/// <summary>What a step does with the entry it changed: write it back or drop it; <see cref="Done"/> gives the
+/// answer (or throws the refusal) once that went through.</summary>
+internal readonly record struct Change<T>(bool Delete, Func<T> Done)
+{
+    public static Change<T> Set(Func<T> done) => new(false, done);
+    public static Change<T> Drop(Func<T> done) => new(true, done);
 }

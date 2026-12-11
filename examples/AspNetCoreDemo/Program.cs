@@ -12,13 +12,23 @@
 // DEMO_FAKE_PHONE=1 enables POST /demo/phone?sid=… and /demo/phone/data?sid=…: an
 // emulation of the app to complete a sign-in or a data request without a phone
 // (development only).
+//
+// The page does not poll: OnState of the service feeds a Server-Sent Events stream
+// (/api/sk-events) and the widget asks status on its signals.
+//
+// REDIS_URL=redis://host:port runs the demo as one replica of several: the requests live in
+// Redis (Paymastech.SkLogin.Redis), so do the demo sessions, and the signals go through Redis
+// pub/sub. Start as many processes as you like on different ports with the same
+// SK_SERVER_MNEMONIC; the page may talk to one and the app to another.
 
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading.Channels;
 using Paymastech.SkLogin;
 using Paymastech.SkLogin.AspNetCore;
 using Paymastech.SkLogin.Crypto;
+using Paymastech.SkLogin.Redis;
+using StackExchange.Redis;
 
 if (args.Contains("--mnemonic"))
 {
@@ -29,12 +39,24 @@ if (args.Contains("--mnemonic"))
 
 var builder = WebApplication.CreateBuilder(args);
 
-var mnemonic = Environment.GetEnvironmentVariable("SK_SERVER_MNEMONIC") ?? string.Join(' ', Identity.GenerateMnemonic());
-var sessions = new ConcurrentDictionary<string, User>();
+var mnemonic = Environment.GetEnvironmentVariable("SK_SERVER_MNEMONIC");
+var redisUrl = Environment.GetEnvironmentVariable("REDIS_URL");
+// Replicas that share a store must share the seed phrase: a random one per process would not do.
+if (redisUrl is not null && mnemonic is null)
+    throw new InvalidOperationException("REDIS_URL is for several replicas: set SK_SERVER_MNEMONIC, the same for all of them");
+var identity = Identity.FromMnemonic(mnemonic ?? string.Join(' ', Identity.GenerateMnemonic()));
+var redis = redisUrl is null ? null : await ConnectionMultiplexer.ConnectAsync($"{new Uri(redisUrl).Host}:{new Uri(redisUrl).Port}");
+var sessions = new Sessions(redis);
+// "A request changed", from the replica the app posted to, to the one holding the page's stream.
+var bus = new StateBus(redis);
 
 builder.Services.AddSkLogin<User>(o =>
 {
-    o.Mnemonic = mnemonic;
+    o.Identity = identity;
+    // Several replicas: the requests live in Redis, sealed with a key derived from the seed phrase.
+    if (redis is not null) o.Store = new RedisPendingStore<User>(redis.GetDatabase(), identity);
+    // A request changed: signal the page. Only the sid goes out.
+    o.OnState = change => bus.PublishAsync(change.Sid);
     // SK_SITE: the public site of this application; the QR carries it with the server address and the
     // app posts envelopes to https://<site>/sk/login and https://<site>/sk/request. The demo host is a
     // placeholder: a real phone cannot reach it, use DEMO_FAKE_PHONE=1 or run the demo on a public HTTPS host.
@@ -42,18 +64,20 @@ builder.Services.AddSkLogin<User>(o =>
     // The demo admits everyone: a real service would look up the user by sk1… address, check an allowlist or link to an account here.
     o.Access = address => ValueTask.FromResult(AccessDecision<User>.Granted(new User(address)));
     // The browser learned about admission: issue a cookie session. The return value goes into the JSON (the widget passes it to onSuccess).
-    o.OnAuthenticated = (user, http) =>
+    o.OnAuthenticated = async (user, http) =>
     {
         var token = NewToken();
-        sessions[token] = user;
+        await sessions.SetAsync(token, user.Address);
         http.Response.Cookies.Append("demo_session", token, new CookieOptions { HttpOnly = true, SameSite = SameSiteMode.Lax, Path = "/" });
-        return ValueTask.FromResult<object?>(new { address = user.Address });
+        return new { address = user.Address };
     };
     // Data requests (protocol § 4.6): the card form works without sign-in, as a payment page does, so the
     // owner of a request is the page session from the demo_page cookie. Only that browser receives the values.
     o.DataRequest = new SkDataRequestServiceOptions
     {
         Owner = http => ValueTask.FromResult(http.Request.Cookies.TryGetValue(PageCookie, out var token) ? SkDataRequest.OwnerKey(token) : null),
+        Store = redis is null ? null : new RedisDataRequestStore(redis.GetDatabase(), identity),
+        OnState = change => bus.PublishAsync(change.Sid),
         // What the card is asked for: the app shows these lines on its consent screen. A real service takes
         // them from the order of the session, never from the request body.
         Items = (_, _) => ValueTask.FromResult<IReadOnlyList<ContextItem>?>(new[]
@@ -85,19 +109,45 @@ app.UseStaticFiles();
 app.UseRouting();
 app.MapSkLogin<User>("/api/sk");
 
-app.MapGet("/me", (HttpContext http) =>
+app.MapGet("/me", async (HttpContext http) =>
 {
     var token = http.Request.Cookies["demo_session"];
-    var user = token is not null && sessions.TryGetValue(token, out var u) ? u : null;
-    return Results.Json(new { user });
+    var address = token is null ? null : await sessions.GetAsync(token);
+    return Results.Json(new { user = address is null ? null : new User(address) });
 });
 
-app.MapGet("/logout", (HttpContext http) =>
+app.MapGet("/logout", async (HttpContext http) =>
 {
     var token = http.Request.Cookies["demo_session"];
-    if (token is not null) sessions.TryRemove(token, out _);
+    if (token is not null) await sessions.RemoveAsync(token);
     http.Response.Cookies.Delete("demo_session");
     return Results.Redirect(http.Request.PathBase + "/");
+});
+
+// The push channel of the page: one event per change of the request. The event says nothing but "ask
+// status": the sid is known only to the page that opened the request, and the outcome is handed over by
+// status to that page's session, so the stream needs no session check of its own.
+app.MapGet("/api/sk-events", async (string sid, HttpContext http) =>
+{
+    http.Response.Headers.ContentType = "text/event-stream";
+    http.Response.Headers.CacheControl = "no-store";
+    http.Response.Headers["X-Accel-Buffering"] = "no";
+    await http.Response.WriteAsync(": connected\n\n");
+    await http.Response.Body.FlushAsync();
+    var signals = Channel.CreateUnbounded<bool>();
+    using var listener = bus.Listen(sid, () => signals.Writer.TryWrite(true));
+    try
+    {
+        await foreach (var _ in signals.Reader.ReadAllAsync(http.RequestAborted))
+        {
+            await http.Response.WriteAsync("data: changed\n\n");
+            await http.Response.Body.FlushAsync();
+        }
+    }
+    catch (OperationCanceledException)
+    {
+        // The page closed the stream.
+    }
 });
 
 if (Environment.GetEnvironmentVariable("DEMO_FAKE_PHONE") is not null)

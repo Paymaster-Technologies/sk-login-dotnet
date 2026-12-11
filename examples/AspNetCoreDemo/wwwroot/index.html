@@ -44,8 +44,17 @@
     who.textContent = user ? 'You are signed in as ' + user.address : 'You are not signed in.';
     logout.hidden = !user;
   });
+  // Events instead of polling: the server pushes "the request changed", the widget then asks status.
+  const events = (sid, onSignal) => {
+    const source = new EventSource(new URL('api/sk-events', location.href).pathname + '?sid=' + encodeURIComponent(sid));
+    source.onopen = onSignal;       // connected or reconnected: something may have passed meanwhile
+    source.onmessage = onSignal;
+    return () => source.close();
+  };
+  const fetchOpts = (init) => ({ cache: 'no-store', credentials: 'same-origin', ...init });
+
   const login = SkLoginWidget.mountSkLogin({
-    apiBase,
+    transport: { ...SkLoginWidget.httpTransport(apiBase, fetchOpts), subscribe: events },
     lang: 'en',
     onSuccess: (extra) => {
       result.textContent = 'Signed in: ' + JSON.stringify(extra);
@@ -57,7 +66,7 @@
   document.getElementById('login').addEventListener('click', () => login.open());
 
   const fill = SkLoginWidget.mountSkRequest({
-    apiBase,
+    transport: { ...SkLoginWidget.httpRequestTransport(apiBase, fetchOpts), subscribe: events },
     lang: 'en',
     onFilled: ({ values, sender, masked }) => {
       for (const key of ['holder', 'pan', 'exp']) document.getElementById(key).value = values[key] ?? '';

@@ -40,7 +40,8 @@ public sealed class SkLoginService<TUser>
     private RequestContext ContextOf(HttpContext http) => Context.FromHeaders(
         name => http.Request.Headers.TryGetValue(name, out var v) ? v.ToString() : null,
         http.Connection.RemoteIpAddress?.ToString(),
-        Options.TrustProxy);
+        Options.TrustProxy,
+        Options.TrustedProxies);
 
     /// <summary>Step 1 for the browser: sid, links and (by default) the QR as SVG.</summary>
     public async Task<Dictionary<string, object?>> InitAsync(HttpContext http, CancellationToken ct = default)

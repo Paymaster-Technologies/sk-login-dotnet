@@ -7,6 +7,15 @@ BouncyCastle), requests keyed by sid, a challenge with a 6-digit code and
 browser context, code verification, the admission decision, and the
 request stores.
 
+Several replicas need a shared request store: `Store` of both classes
+takes any `ISidStore` (`GetAsync`, `SetAsync(entry, ttl, expectedRev?)`,
+`DeleteAsync(sid, expectedRev?)`, both conditional on the revision and
+atomic); `Paymastech.SkLogin.Redis` is a ready one. `OnState` of both
+classes reports every stored change of a request, to signal the page
+instead of polling. `EntrySeal` encrypts an entry for a store outside the
+process with a key derived from the server identity. See "Running in a
+cluster" in the repository README.
+
 Ready-made adapter: `Paymastech.SkLogin.AspNetCore`. For another host, write
 an adapter on top of this package:
 

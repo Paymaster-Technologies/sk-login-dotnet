@@ -519,31 +519,11 @@ public class RequestTests
         Assert.DoesNotContain("session-token", _owner);
     }
 
-    /// <summary>A store that round-trips entries through JSON, like Redis.</summary>
-    private sealed class JsonStore : IDataRequestStore
-    {
-        private readonly Dictionary<string, string> _items = new();
-        public Task<DataPending?> GetAsync(string sid, CancellationToken ct = default) =>
-            Task.FromResult(_items.TryGetValue(sid, out var json) ? JsonSerializer.Deserialize<DataPending>(json) : null);
-        public Task SetAsync(DataPending entry, TimeSpan ttl, CancellationToken ct = default)
-        {
-            Assert.True(ttl > TimeSpan.Zero);
-            _items[entry.Sid] = JsonSerializer.Serialize(entry);
-            return Task.CompletedTask;
-        }
-        public Task DeleteAsync(string sid, CancellationToken ct = default)
-        {
-            _items.Remove(sid);
-            return Task.CompletedTask;
-        }
-        public int Count => _items.Count;
-    }
-
     [Fact]
     public async Task PutsTheLinesOfTheServiceAboutTheRequestBeforeTheBrowserContext()
     {
         // The store round-trips through JSON: the lines survive an external store.
-        var sk = Service(site: null, target: Target, describe: (ctx, _) => new[] { new ContextItem("Browser", ctx.Ua) }, store: new JsonStore());
+        var sk = Service(site: null, target: Target, describe: (ctx, _) => new[] { new ContextItem("Browser", ctx.Ua) }, store: new JsonDataStore());
         var lines = new[] { new ContextItem("Shop", "Test store"), new ContextItem("Amount", "100.00 ₽") };
         async Task<(string Name, string Value)[]> ItemsOf(string sid)
         {
@@ -567,7 +547,7 @@ public class RequestTests
     [Fact]
     public async Task WorksThroughAJsonRoundTrippingStoreAndWipesTheValues()
     {
-        var store = new JsonStore();
+        var store = new JsonDataStore();
         var sk = Service(store: store);
         var init = await sk.InitAsync(Kinds.CardDetails, _owner, new RequestContext("1.2.3.4", "UA", "macOS"), new[] { "pan", "exp" });
         var code = _app.CodeFrom(await sk.HandleEnvelopeAsync(_app.Request(init.Sid, Kinds.CardDetails)), init.Sid, Kinds.CardDetails);
@@ -576,5 +556,92 @@ public class RequestTests
         Assert.Equal(new Dictionary<string, string> { ["pan"] = "4111 1111 1111 1111", ["exp"] = "12/29" }, filled.Values);
         // Handed over: nothing of the request is left in the store.
         Assert.Equal(0, store.Count);
+    }
+
+    [Fact]
+    public async Task ReportsEveryNewStateWithTheOwnerAndWithoutTheValuesAndAFailingHookFailsNothing()
+    {
+        var seen = new List<DataStateEvent>();
+        var sk = new SkDataRequest(new SkDataRequestOptions
+        {
+            Identity = _server,
+            Site = Target,
+            Now = () => _now,
+            OnState = change =>
+            {
+                seen.Add(change);
+                throw new InvalidOperationException("the bus is down");
+            },
+        });
+        var init = await sk.InitAsync(Kinds.CardDetails, _owner);
+        var code = _app.CodeFrom(await sk.HandleEnvelopeAsync(_app.Request(init.Sid, Kinds.CardDetails)), init.Sid, Kinds.CardDetails);
+        // A wrong code changes the entry, not the state: nothing to report.
+        await FailsWith(() => sk.HandleEnvelopeAsync(_app.Data(init.Sid, Kinds.CardDetails, "000000", Samples[Kinds.CardDetails])), 400);
+        await sk.HandleEnvelopeAsync(_app.Data(init.Sid, Kinds.CardDetails, code, Samples[Kinds.CardDetails]));
+        var cancelled = await sk.InitAsync(Kinds.CardDetails, _stranger);
+        await sk.HandleEnvelopeAsync(_app.Request(cancelled.Sid, Kinds.CardDetails));
+        await sk.HandleEnvelopeAsync(_app.Cancel(cancelled.Sid));
+
+        Assert.Equal(
+            new[]
+            {
+                new DataStateEvent(init.Sid, "challenged", _owner), new DataStateEvent(init.Sid, "filled", _owner),
+                new DataStateEvent(cancelled.Sid, "challenged", _stranger), new DataStateEvent(cancelled.Sid, "cancelled", _stranger),
+            },
+            seen);
+        // The event is a signal: the page still comes for the values with its session.
+        Assert.DoesNotContain("4111", JsonSerializer.Serialize(seen));
+        Assert.Equal("filled", (await sk.PollAsync(init.Sid, _owner)).State);
+    }
+
+    // Several replicas over one store: requests for the same sid run together and each reads its own copy.
+
+    private async Task<(SkDataRequest Sk, string Sid, string Code)> ChallengedOnASharedStore()
+    {
+        var sk = Service(store: new JsonDataStore());
+        var init = await sk.InitAsync(Kinds.CardDetails, _owner);
+        var code = _app.CodeFrom(await sk.HandleEnvelopeAsync(_app.Request(init.Sid, Kinds.CardDetails)), init.Sid, Kinds.CardDetails);
+        return (sk, init.Sid, code);
+    }
+
+    [Fact]
+    public async Task CountsEveryWrongCodeHoweverManyArriveTogether()
+    {
+        var (sk, sid, code) = await ChallengedOnASharedStore();
+        var (_, refused) = await Together.Run(12, _ => sk.HandleEnvelopeAsync(_app.Data(sid, Kinds.CardDetails, "000000", Samples[Kinds.CardDetails])));
+        var expected = Enumerable.Repeat(400, SkLogin.MaxCodeAttempts - 1).Concat(Enumerable.Repeat(404, 12 - SkLogin.MaxCodeAttempts)).Append(410).ToList();
+        expected.Sort();
+        Assert.Equal(expected, refused);
+        await FailsWith(() => sk.HandleEnvelopeAsync(_app.Data(sid, Kinds.CardDetails, code, Samples[Kinds.CardDetails])), 404, RefusalCode.SidExpired);
+    }
+
+    [Fact]
+    public async Task TwoPhonesScanOneQrOneGetsTheChallenge()
+    {
+        var sk = Service(store: new JsonDataStore());
+        var phones = new[] { _app, new FakeDataApp(_server.Address) };
+        var init = await sk.InitAsync(Kinds.CardDetails, _owner);
+        var (done, refused) = await Together.Run(2, i => sk.HandleEnvelopeAsync(phones[i].Request(init.Sid, Kinds.CardDetails)));
+        Assert.IsType<DataReply.Challenge>(Assert.Single(done));
+        Assert.Equal(new[] { 409 }, refused);
+    }
+
+    [Fact]
+    public async Task HandsTheValuesToOneOfSeveralPollsOfTheOwner()
+    {
+        var (sk, sid, code) = await ChallengedOnASharedStore();
+        await sk.HandleEnvelopeAsync(_app.Data(sid, Kinds.CardDetails, code, Samples[Kinds.CardDetails]));
+        var (polls, _) = await Together.Run(5, _ => sk.PollAsync(sid, _owner));
+        Assert.Equal("4111 1111 1111 1111", Assert.Single(polls, poll => poll.State == "filled").Values!["pan"]);
+        Assert.Equal(4, polls.Count(poll => poll.State == "expired" && poll.Values is null));
+    }
+
+    [Fact]
+    public async Task TheAppSendsItsDataTwiceTheSecondFindsTheRequestTaken()
+    {
+        var (sk, sid, code) = await ChallengedOnASharedStore();
+        var (done, refused) = await Together.Run(2, _ => sk.HandleEnvelopeAsync(_app.Data(sid, Kinds.CardDetails, code, Samples[Kinds.CardDetails])));
+        Assert.IsType<DataReply.Filled>(Assert.Single(done));
+        Assert.Equal(new[] { 409 }, refused);
     }
 }

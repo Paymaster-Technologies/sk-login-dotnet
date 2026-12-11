@@ -34,8 +34,14 @@ public sealed class SkDataRequestServiceOptions
     /// <summary>What the data is for: lines the app shows as they are on its consent screen, after the service
     /// name and before the browser context. Called on request/init. Localize them yourself.</summary>
     public DataRequestItems? Items { get; set; }
-    /// <summary>Request store; in-process memory by default (single replica).</summary>
+    /// <summary>Request store; in-process memory by default (single replica). Several replicas need a shared
+    /// one: RedisDataRequestStore of Paymastech.SkLogin.Redis.</summary>
     public IDataRequestStore? Store { get; set; }
+    /// <summary>A data request moved to a new state (challenged, filled, cancelled): the moment to signal the
+    /// page over your own channel (SignalR, SSE, a bus between replicas). The event has the sid, the state and
+    /// the owner key (to address the signal), never the values: the page gets them from request/status with its
+    /// session, so only the owner does. Called after the change is stored; an exception is ignored.</summary>
+    public Func<DataStateEvent, Task>? OnState { get; set; }
     /// <summary>Request lifetime; the sign-in <see cref="SkLoginServiceOptions{TUser}.Ttl"/> by default.</summary>
     public TimeSpan? Ttl { get; set; }
     /// <summary>Test mode, for a staging environment: the QR carries mode=test and the app sends the values
@@ -77,14 +83,25 @@ public sealed class SkLoginServiceOptions<TUser>
     /// <summary>Who gets in. Called once per sign-in, after the code has been verified.</summary>
     public AccessDecider<TUser>? Access { get; set; }
     public OnAuthenticated<TUser>? OnAuthenticated { get; set; }
-    /// <summary>Request store; in-process memory by default (single replica).</summary>
+    /// <summary>Request store; in-process memory by default (single replica). Several replicas need a shared
+    /// one: RedisPendingStore of Paymastech.SkLogin.Redis.</summary>
     public IPendingStore<TUser>? Store { get; set; }
+    /// <summary>A sign-in request moved to a new state (challenged, authenticated, denied, cancelled): the moment
+    /// to signal the page over your own channel (SignalR, SSE, a bus between replicas) instead of waiting for its
+    /// next poll. The event has the sid and the state, no user and no session: the page still calls status to
+    /// pick the outcome up. Called after the change is stored; an exception is ignored.</summary>
+    public Func<LoginStateEvent, Task>? OnState { get; set; }
     public TimeSpan Ttl { get; set; } = SkLogin.DefaultSidTtl;
     public Describe? Describe { get; set; }
     public GeoLookup? Geo { get; set; }
     public IReadOnlyDictionary<Lang, Messages>? Messages { get; set; }
-    /// <summary>Trust X-Forwarded-For (its last element) when collecting the request context.</summary>
+    /// <summary>Take the browser IP for the request context from X-Forwarded-For. Set to false when the
+    /// application runs without a proxy, or when UseForwardedHeaders already rewrites the connection address:
+    /// the IP is then Connection.RemoteIpAddress.</summary>
     public bool TrustProxy { get; set; } = true;
+    /// <summary>How many of your own proxies stand in front of the application (with <see cref="TrustProxy"/>):
+    /// 1 takes the last X-Forwarded-For entry, 2 (a balancer and an ingress behind it) the second from the end.</summary>
+    public int TrustedProxies { get; set; } = 1;
     /// <summary>Return the QR as SVG from init (for the widget).</summary>
     public bool Qr { get; set; } = true;
     /// <summary>Envelope body limit; real envelopes are a few hundred bytes.</summary>
@@ -107,6 +124,7 @@ public sealed class SkLoginServiceOptions<TUser>
             LegacyTargets = Target.LegacyTargets,
             Access = Access,
             Store = Store,
+            OnState = OnState,
             Ttl = Ttl,
             Describe = Describe,
             Geo = Geo,
@@ -125,6 +143,7 @@ public sealed class SkLoginServiceOptions<TUser>
             Target = Target.Id,
             LegacyTargets = Target.LegacyTargets,
             Store = DataRequest.Store,
+            OnState = DataRequest.OnState,
             Ttl = DataRequest.Ttl ?? Ttl,
             TestMode = DataRequest.TestMode,
             Describe = Describe,

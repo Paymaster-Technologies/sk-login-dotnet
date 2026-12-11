@@ -80,7 +80,8 @@ public static class SkLoginEndpointRouteBuilderExtensions
                 if (fields is null) return Error(400, "bad-fields", $"fields must be a list of keys of the {kind} dictionary: " + string.Join(", ", Kinds.All[kind!]));
                 if (asked.GetArrayLength() == 0) fields = null;
             }
-            return Results.Json(await sk.InitRequestAsync(http, kind!, owner, fields, ct), Json);
+            var items = sk.Options.DataRequest.Items is { } describe ? await describe(http, kind!) : null;
+            return Results.Json(await sk.InitRequestAsync(http, kind!, owner, fields, items, ct), Json);
         }).AddEndpointFilter(NoStore);
 
         group.MapGet("/request/status", async (HttpContext http, SkLoginService<TUser> sk, string? sid, CancellationToken ct) =>

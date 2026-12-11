@@ -84,6 +84,8 @@ public sealed class DataPending
     public DataRequestState State { get; set; }
     /// <summary>The browser that opened the request (challenge v2).</summary>
     public RequestContext? Ctx { get; set; }
+    /// <summary>The service's lines about the request (challenge v2), before the context.</summary>
+    public List<ContextItem>? Items { get; set; }
     public string? Sender { get; set; }
     public string? Code { get; set; }
     public int CodeAttempts { get; set; }
@@ -197,7 +199,8 @@ public sealed record DataRequestPoll(
 ///    (a QR for another device, sk://request?… for the same one); the app derives the endpoint
 ///    https://&lt;site&gt;/sk/request. fields narrows the request to a part of the kind dictionary.
 /// 2. The app POSTs an sk-data-request envelope; the reply is an sk-data-challenge envelope with a
-///    one-time code (challenge v2 with the browser context when the app asks for it).
+///    one-time code (challenge v2 with the browser context when the app asks for it, after the lines
+///    the service gave to Init about the request itself: the shop, the amount).
 /// 3. The app POSTs an sk-data envelope: the code in meta.data.code, the values as JSON in text.
 ///    Code matched: the values of the keys issued for the sid wait in the store (any other key is
 ///    ignored, the card CVV of older app builds included), state filled.
@@ -271,9 +274,12 @@ public sealed class SkDataRequest
 
     /// <summary>Step 1: a new request for a record of <paramref name="kind"/> from the session <paramref name="owner"/>;
     /// <paramref name="ctx"/> is the browser that opened it (challenge v2). <paramref name="fields"/> narrows the
-    /// request to some keys of the kind dictionary; an empty list is the whole dictionary.</summary>
+    /// request to some keys of the kind dictionary; an empty list is the whole dictionary. <paramref name="items"/>
+    /// are the service's lines about this request (what the data is for: the shop, the amount, the order), ready
+    /// to show: the app puts them on its consent screen as they are, before the browser context (challenge v2;
+    /// a build that asks for v1 shows none).</summary>
     /// <exception cref="ArgumentException">unknown kind, or a key outside its dictionary</exception>
-    public async Task<DataRequestInit> InitAsync(string kind, string owner, RequestContext? ctx = null, IEnumerable<string>? fields = null, CancellationToken ct = default)
+    public async Task<DataRequestInit> InitAsync(string kind, string owner, RequestContext? ctx = null, IEnumerable<string>? fields = null, IEnumerable<ContextItem>? items = null, CancellationToken ct = default)
     {
         var asked = fields?.ToList();
         var set = Kinds.RequestFields(kind, asked)
@@ -293,6 +299,7 @@ public sealed class SkDataRequest
             ExpiresAt = expiresAt,
             State = DataRequestState.New,
             Ctx = ctx,
+            Items = items?.ToList() is { Count: > 0 } lines ? lines : null,
         }, ct);
         // The link names the set only when the site listed keys (an empty list narrows nothing).
         // Commas stay literal, as the protocol writes them: the QR is smaller.
@@ -344,7 +351,7 @@ public sealed class SkDataRequest
             entry.Sender = sender;
             entry.Code = Wire.GenerateCode();
             entry.ExpiresAt = _now() + Wire.Ms(Ttl);
-            var (plaintext, cv) = Context.ChallengePlaintext(entry.Code, entry.Ctx, lang, meta.Challenge, _describe);
+            var (plaintext, cv) = Context.ChallengePlaintext(entry.Code, entry.Ctx, lang, meta.Challenge, _describe, entry.Items);
             var challenge = Envelope.Encrypt(_identity, sender, plaintext, RequestMeta(Target, "sk-data-challenge", entry.Sid, entry.Kind, challenge: cv), _now());
             await SaveAsync(entry, ct);
             return new DataReply.Challenge(challenge);

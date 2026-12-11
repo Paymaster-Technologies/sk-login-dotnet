@@ -45,6 +45,8 @@ var data = new SkDataRequest(new SkDataRequestOptions { Identity = identity, Sit
 // POST request/init (page with a session): QR and sid; owner is a key of the page session
 var owner = SkDataRequest.OwnerKey(sessionToken);
 var init = await data.InitAsync(Kinds.CardDetails, owner, ctx, fields: new[] { "holder", "pan", "exp" });
+// what the data is for: lines for the consent screen of the app, shown as they are before the browser context
+// var init = await data.InitAsync(Kinds.CardDetails, owner, ctx, items: new[] { new ContextItem("Amount", "100.00 USD") });
 
 // POST /sk/request (phone, text/plain)
 var reply = await data.HandleEnvelopeAsync(bodyText, lang);

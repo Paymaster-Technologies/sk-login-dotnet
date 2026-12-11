@@ -66,11 +66,12 @@ public static class Context
         return ip.StartsWith("::ffff:", StringComparison.Ordinal) ? ip[7..] : ip;
     }
 
-    /// <summary>Plaintext and challenge version matching what the app understands.</summary>
-    public static (string Plaintext, int Challenge) ChallengePlaintext(string code, RequestContext? ctx, Lang lang, int wants, Describe describe)
+    /// <summary>Plaintext and challenge version matching what the app understands. <paramref name="lead"/> are
+    /// the service's own lines about the request (data requests: the shop, the amount); they go before the context.</summary>
+    public static (string Plaintext, int Challenge) ChallengePlaintext(string code, RequestContext? ctx, Lang lang, int wants, Describe describe, IReadOnlyList<ContextItem>? lead = null)
     {
         if (wants < ChallengeV2) return (code, ChallengeV1);
-        var items = ctx is null ? Array.Empty<ContextItem>() : describe(ctx, lang);
+        var items = (lead ?? Array.Empty<ContextItem>()).Concat(ctx is null ? Array.Empty<ContextItem>() : describe(ctx, lang));
         var json = JsonSerializer.Serialize(new { code, items = items.Select(i => new { name = i.Name, value = i.Value }) }, JsonOptions);
         return (json, ChallengeV2);
     }

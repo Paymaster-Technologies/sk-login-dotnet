@@ -46,6 +46,9 @@ public sealed class DataRequestHttpTests
                             o.DataRequest = new SkDataRequestServiceOptions
                             {
                                 Owner = http => ValueTask.FromResult(http.Request.Cookies.TryGetValue("page", out var token) ? SkDataRequest.OwnerKey(token) : null),
+                                // What the data is for, from the session: the app shows it before the browser context.
+                                Items = (http, kind) => ValueTask.FromResult<IReadOnlyList<ContextItem>?>(
+                                    kind == Kinds.CardDetails ? new[] { new ContextItem("Order", "#" + http.Request.Cookies["page"]) } : null),
                                 TestMode = testMode,
                             };
                         }
@@ -133,7 +136,9 @@ public sealed class DataRequestHttpTests
         Assert.Equal(stand.Site, meta.GetProperty("data").GetProperty("target").GetString());
         var challenge = JsonDocument.Parse(content.Text).RootElement;
         var code = challenge.GetProperty("code").GetString()!;
-        Assert.Contains(challenge.GetProperty("items").EnumerateArray(), i => i.GetProperty("name").GetString() == "Browser");
+        var items = challenge.GetProperty("items").EnumerateArray().Select(i => (i.GetProperty("name").GetString(), i.GetProperty("value").GetString())).ToList();
+        Assert.Equal(("Order", "#session-a"), items[0]);
+        Assert.Equal("Browser", items[^1].Item1);
 
         Assert.Equal("challenged", (await Json(await stand.Page(HttpMethod.Get, $"{root}/api/sk/request/status?sid={sid}", "session-a"))).GetProperty("state").GetString());
 

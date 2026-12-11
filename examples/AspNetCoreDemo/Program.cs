@@ -54,6 +54,13 @@ builder.Services.AddSkLogin<User>(o =>
     o.DataRequest = new SkDataRequestServiceOptions
     {
         Owner = http => ValueTask.FromResult(http.Request.Cookies.TryGetValue(PageCookie, out var token) ? SkDataRequest.OwnerKey(token) : null),
+        // What the card is asked for: the app shows these lines on its consent screen. A real service takes
+        // them from the order of the session, never from the request body.
+        Items = (_, _) => ValueTask.FromResult<IReadOnlyList<ContextItem>?>(new[]
+        {
+            new ContextItem("Order", "Demo order No. 1024"),
+            new ContextItem("Amount", "100.00 USD"),
+        }),
         // A stand: the QR carries mode=test, real records do not come here.
         TestMode = Environment.GetEnvironmentVariable("SK_TEST_MODE") is { Length: > 0 },
     };

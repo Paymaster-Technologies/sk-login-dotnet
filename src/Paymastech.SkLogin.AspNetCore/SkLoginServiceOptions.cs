@@ -19,11 +19,21 @@ public delegate ValueTask<object?> OnAuthenticated<TUser>(TUser user, HttpContex
 /// </summary>
 public delegate ValueTask<string?> DataRequestOwner(HttpContext http);
 
+/// <summary>
+/// Lines about a data request of <paramref name="kind"/> for the app's consent screen: what the data is for
+/// (the shop, the amount, the order). Take them from your own data about the session, never from the request
+/// body. null or an empty list: the browser context only.
+/// </summary>
+public delegate ValueTask<IReadOnlyList<ContextItem>?> DataRequestItems(HttpContext http, string kind);
+
 /// <summary>Data requests from the Secret Keeper vault (protocol § 4.6). Without this option the data
 /// request routes answer 404 not-configured.</summary>
 public sealed class SkDataRequestServiceOptions
 {
     public required DataRequestOwner Owner { get; set; }
+    /// <summary>What the data is for: lines the app shows as they are on its consent screen, after the service
+    /// name and before the browser context. Called on request/init. Localize them yourself.</summary>
+    public DataRequestItems? Items { get; set; }
     /// <summary>Request store; in-process memory by default (single replica).</summary>
     public IDataRequestStore? Store { get; set; }
     /// <summary>Request lifetime; the sign-in <see cref="SkLoginServiceOptions{TUser}.Ttl"/> by default.</summary>

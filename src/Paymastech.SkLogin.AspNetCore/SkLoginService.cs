@@ -64,12 +64,13 @@ public sealed class SkLoginService<TUser>
 
     /// <summary>A data request for a record of <paramref name="kind"/> from the page session <paramref name="owner"/>:
     /// sid, the request set, links and (by default) the QR as SVG. <paramref name="fields"/> narrows the request
-    /// to some keys of the kind dictionary.</summary>
+    /// to some keys of the kind dictionary, <paramref name="items"/> are the service's lines about the request
+    /// for the app's consent screen.</summary>
     /// <exception cref="InvalidOperationException">data requests are not configured</exception>
     /// <exception cref="ArgumentException">unknown kind, or a key outside its dictionary</exception>
-    public async Task<Dictionary<string, object?>> InitRequestAsync(HttpContext http, string kind, string owner, IEnumerable<string>? fields = null, CancellationToken ct = default)
+    public async Task<Dictionary<string, object?>> InitRequestAsync(HttpContext http, string kind, string owner, IEnumerable<string>? fields = null, IEnumerable<ContextItem>? items = null, CancellationToken ct = default)
     {
-        var init = await DataRequest().InitAsync(kind, owner, ContextOf(http), fields, ct);
+        var init = await DataRequest().InitAsync(kind, owner, ContextOf(http), fields, items, ct);
         var result = new Dictionary<string, object?>
         {
             ["sid"] = init.Sid,

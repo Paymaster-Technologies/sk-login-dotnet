@@ -103,6 +103,14 @@ function openChallenge(link, body, type) {
   const { code, items } = JSON.parse(content.text);
   assert.match(code, /^\d{6}$/);
   assert.ok(Array.isArray(items) && items.length > 0, 'challenge v2 carries the browser context');
+  // A data request of the demo says what the card is for; the lines go before the browser context.
+  if (type === 'sk-data-challenge') {
+    assert.deepEqual(items.slice(0, 2), [
+      { name: 'Order', value: 'Demo order No. 1024' },
+      { name: 'Amount', value: '100.00 USD' },
+    ]);
+    assert.ok(items.length > 2, 'the browser context follows the lines of the request');
+  }
   return code;
 }
 

@@ -540,6 +540,31 @@ public class RequestTests
     }
 
     [Fact]
+    public async Task PutsTheLinesOfTheServiceAboutTheRequestBeforeTheBrowserContext()
+    {
+        // The store round-trips through JSON: the lines survive an external store.
+        var sk = Service(site: null, target: Target, describe: (ctx, _) => new[] { new ContextItem("Browser", ctx.Ua) }, store: new JsonStore());
+        var lines = new[] { new ContextItem("Shop", "Test store"), new ContextItem("Amount", "100.00 ₽") };
+        async Task<(string Name, string Value)[]> ItemsOf(string sid)
+        {
+            var (text, _) = _app.Open(await sk.HandleEnvelopeAsync(_app.Request(sid, Kinds.CardDetails, challenge: Context.ChallengeV2)));
+            return JsonDocument.Parse(text).RootElement.GetProperty("items").EnumerateArray()
+                .Select(i => (i.GetProperty("name").GetString()!, i.GetProperty("value").GetString()!)).ToArray();
+        }
+
+        var withBrowser = await sk.InitAsync(Kinds.CardDetails, _owner, new RequestContext("8.8.8.8", "Firefox"), items: lines);
+        Assert.Equal(new[] { ("Shop", "Test store"), ("Amount", "100.00 ₽"), ("Browser", "Firefox") }, await ItemsOf(withBrowser.Sid));
+        // The lines are not a part of the link: the app reads them only from the encrypted challenge.
+        Assert.DoesNotContain("Test", withBrowser.PayloadUrl);
+        // No browser context: the lines alone.
+        var alone = await sk.InitAsync(Kinds.CardDetails, _owner, items: lines);
+        Assert.Equal(new[] { ("Shop", "Test store"), ("Amount", "100.00 ₽") }, await ItemsOf(alone.Sid));
+        // A build that asks for challenge v1 gets the bare code, as before.
+        var old = await sk.InitAsync(Kinds.CardDetails, _owner, items: lines);
+        _app.CodeFrom(await sk.HandleEnvelopeAsync(_app.Request(old.Sid, Kinds.CardDetails)), old.Sid, Kinds.CardDetails);
+    }
+
+    [Fact]
     public async Task WorksThroughAJsonRoundTrippingStoreAndWipesTheValues()
     {
         var store = new JsonStore();

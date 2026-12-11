@@ -152,6 +152,39 @@ What the module guarantees and what stays with you:
   Data requests have no access list: any Secret Keeper user may hand over
   a record to the page they are looking at.
 
+### What the data is for
+
+A payment page knows what the card is asked for: the shop, the amount, the
+order. Give these lines to the app, and the payer sees them on the consent
+screen before confirming, right under the name of the service:
+
+```csharp
+o.DataRequest = new SkDataRequestServiceOptions
+{
+    Owner = /* ... */,
+    Items = (http, kind) =>
+    {
+        var order = orders.OfSession(http);
+        return ValueTask.FromResult<IReadOnlyList<ContextItem>?>(new[]
+        {
+            new ContextItem("Shop", order.Shop),
+            new ContextItem("Amount", order.AmountText),   // a ready string: "100.00 USD"
+            new ContextItem("Order", order.Title),
+        });
+    },
+};
+```
+
+`Items` is called on `request/init`. Take the lines from your own data
+about the session, never from the request body: the page must not be able
+to name its own amount. Name and value are strings, the app shows them as
+they are and does not parse them, so format and localize them yourself
+(the page language is the best guess for the language of the app). Keep
+them short, two to four lines. They travel inside the encrypted challenge
+(protocol § 4.5, challenge v2), before the browser context lines
+(`Describe`), and never in the QR. With the core package the same list is
+the `items` argument of `SkDataRequest.InitAsync`.
+
 ### Test mode
 
 On a staging environment you do not want real cards and passwords. With
@@ -297,6 +330,7 @@ calls for that sid answer `expired`.
 | `MaxBodyBytes` | 16 KiB | envelope body limit of `/sk/login` |
 | `DataRequest` | off | data requests; the fields below |
 | `DataRequest.Owner(HttpContext)` | required | key of the page session a request belongs to, null without a session |
+| `DataRequest.Items(HttpContext, kind)` | none | lines about the request for the consent screen of the app, see "What the data is for" |
 | `DataRequest.Store` | `MemoryDataRequestStore` | data request store, see "Multiple replicas" |
 | `DataRequest.Ttl` | `Ttl` | data request lifetime |
 | `DataRequest.TestMode` | `false` | a staging environment: the QR asks the app for masked values, see "Test mode" |

@@ -15,6 +15,9 @@ This is the .NET implementation of the same protocol as
 core, NestJS module and browser widget). The servers are interchangeable:
 the widget from that repository works with this server unchanged, and
 the cryptography is verified against the app with the same test vectors.
+For Python there is
+[Paymaster-Technologies/sk-login-python](https://github.com/Paymaster-Technologies/sk-login-python)
+(a pre-release, sign-in only).
 
 | Package | What it is |
 | --- | --- |

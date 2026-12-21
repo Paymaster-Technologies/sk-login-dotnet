@@ -2,9 +2,12 @@
 // (@paymastech/sk-login-core) plays the Secret Keeper app against a running
 // .NET demo. It reads the links the .NET server issues the way the app does
 // (site, address, sid, kind, fields from the query), derives the endpoints
-// from the site (https://<site>/sk/login, https://<site>/sk/request),
-// encrypts and decrypts with the Node cryptography, and completes a sign-in
-// and a card request.
+// from the site (https://<site>/sk/login, https://<site>/sk/request,
+// https://<site>/sk/save), encrypts and decrypts with the Node cryptography,
+// and completes a sign-in, a card request and saving to the vault: both
+// branches (records bound to the address of the session; a confirmation on
+// the page without a session), with the packet checked by the Node core's
+// own checkSavePacket.
 //
 //   dotnet run --project examples/AspNetCoreDemo            (SK_SITE, SK_PATH_BASE as needed)
 //   node tools/cross-check/phone.mjs http://127.0.0.1:5000 [/my_application] [http://127.0.0.1:5001]
@@ -36,6 +39,7 @@ const corePath = process.env.SK_LOGIN_CORE ?? path.resolve(import.meta.dirname, 
 const core = await import(pathToFileURL(corePath).href);
 const {
   CHALLENGE_V2,
+  checkSavePacket,
   decryptEnvelope,
   deriveIdentityKeys,
   encryptEnvelope,
@@ -44,6 +48,7 @@ const {
   loginMeta,
   normalizeSite,
   requestMeta,
+  saveMeta,
   senderAddressFromArmor,
 } = core;
 
@@ -128,7 +133,7 @@ function listen(sid) {
 }
 
 const post = (endpoint, armored) => fetch(endpoint, { method: 'POST', headers: { 'content-type': 'text/plain; charset=utf-8' }, body: armored });
-const seal = (link, meta, plaintext = '') => encryptEnvelope({ sender: phone, recipientAddress: link.address, plaintext, meta });
+const seal = (link, meta, plaintext = '', sender = phone) => encryptEnvelope({ sender, recipientAddress: link.address, plaintext, meta });
 
 /** The challenge envelope: from the address in the link, for this request. */
 function openChallenge(link, body, type) {
@@ -242,6 +247,196 @@ step(`target: site ${target.site}, ${target.url}`);
   assert.equal(foreign.status, 400);
   assert.equal((await foreign.json()).error, 'bad-meta');
   step('card request: another kind and another site are refused');
+}
+
+// Saving to the vault (protocol § 4.8, a draft).
+
+/** A save request of the page: the link as the app reads it and the page's event stream. */
+async function openSave(sample, bound) {
+  const res = await browser('POST', `${page}/api/sk/save/init`, { sample });
+  assert.equal(res.status, 200, await res.clone().text());
+  const init = await res.json();
+  const link = readLink(init.payloadUrl, '/save', '/sk/save');
+  assert.equal(link.site, target.site);
+  assert.equal(link.address, target.serverAddress);
+  assert.equal(init.sid, link.sid);
+  assert.equal(init.schemeUrl, `sk://save?${init.payloadUrl.split('?')[1]}`);
+  assert.equal(init.bound, bound);
+  assert.ok(init.expiresInMs > 0 && init.expiresInMs <= init.ttlMs);
+  const events = listen(link.sid);
+  await events.opened;
+  return { init, link, events };
+}
+
+const saveStatus = async (sid) => (await browser('GET', `${page}/api/sk/save/status?sid=${sid}`)).json();
+const saveEnvelope = (link, type, extra, sender) => post(link.endpoint, seal(link, saveMeta(link.site, type, link.sid, extra), '', sender));
+
+/** Step 2 of the app: the request and the code from the challenge. */
+async function askSave(link) {
+  const res = await saveEnvelope(link, 'sk-save-request', { challenge: CHALLENGE_V2 });
+  assert.equal(res.status, 200, await res.clone().text());
+  return openChallenge(link, await res.text(), 'sk-save-challenge');
+}
+
+/** The packet envelope: from the address in the link, for this request, and a packet the Node core accepts. */
+function openPacket(link, body) {
+  const armored = extractArmor(body);
+  assert.equal(senderAddressFromArmor(armored), link.address, 'the packet comes from the address in the link');
+  const content = decryptEnvelope({ recipient: phone, armored });
+  const meta = JSON.parse(content.meta);
+  assert.equal(meta.type, 'sk-save');
+  assert.equal(meta.data.target, link.site);
+  assert.equal(meta.data.sid, link.sid);
+  // The same check the Node server runs before it issues a sid.
+  checkSavePacket(content.text, link.site);
+  const packet = JSON.parse(content.text);
+  assert.equal(packet.v, 1);
+  return packet.records;
+}
+
+const host = target.site.split('/')[0];
+
+// Signed in: the records are bound to the address of the session and go out without a question on the page.
+{
+  const { init, link, events } = await openSave('gift-card', true);
+  assert.equal(init.count, 1);
+
+  // Another profile scans the QR first: refused, the request stays for the right one.
+  const stranger = deriveIdentityKeys(generateMnemonic());
+  const refused = await saveEnvelope(link, 'sk-save-request', { challenge: CHALLENGE_V2 }, stranger);
+  assert.equal(refused.status, 403);
+  assert.equal((await refused.json()).error, 'access-denied');
+  assert.equal((await saveStatus(link.sid)).state, 'new');
+
+  const code = await askSave(link);
+  await events.expect(1);
+  const challenged = await saveStatus(link.sid);
+  assert.equal(challenged.state, 'challenged');
+  assert.equal(challenged.code, undefined, 'a bound request shows no code on the page');
+
+  const wrong = await saveEnvelope(link, 'sk-save-claim', { code: code === '000000' ? '000001' : '000000' });
+  assert.equal(wrong.status, 400);
+  assert.equal((await wrong.json()).error, 'code-invalid');
+
+  const claim = await saveEnvelope(link, 'sk-save-claim', { code });
+  assert.equal(claim.status, 200, await claim.clone().text());
+  const records = openPacket(link, await claim.text());
+  assert.deepEqual(records, [
+    {
+      type: `${host}:gift-card`,
+      typeName: 'Gift card',
+      title: 'Gift card for 30 USD',
+      description: 'Name the code at the checkout. Valid until the end of the year.',
+      fields: [
+        { key: 'number', name: 'Number', value: '4400 1234' },
+        { key: 'code', name: 'Code', value: '7QX9-2MLD', type: 'secret' },
+        { name: 'Terms', value: 'One purchase.\nNot combined with other cards.', type: 'multiline' },
+      ],
+    },
+  ]);
+  await events.expect(2);
+  assert.deepEqual(await saveStatus(link.sid), { state: 'delivered', sender: phone.address });
+  // The packet is handed over once.
+  const again = await saveEnvelope(link, 'sk-save-claim', { code });
+  assert.equal(again.status, 409);
+  assert.equal((await again.json()).error, 'in-progress');
+  step(`save, signed in: the packet from ${link.endpoint} passes checkSavePacket of the Node core, another profile is refused`);
+
+  const done = await saveEnvelope(link, 'sk-save-done', { saved: records.length });
+  assert.equal(done.status, 204, await done.clone().text());
+  await events.expect(3);
+  events.close();
+  assert.deepEqual(await saveStatus(link.sid), { state: 'saved', sender: phone.address, saved: 1 });
+  step('save, signed in: the page learns the records are in the vault');
+}
+
+// Signed in, the app declines after the records arrived.
+{
+  const { link, events } = await openSave('password', true);
+  const code = await askSave(link);
+  const claim = await saveEnvelope(link, 'sk-save-claim', { code });
+  assert.equal(claim.status, 200, await claim.clone().text());
+  const [record] = openPacket(link, await claim.text());
+  assert.equal(record.type, 'login-password');
+  assert.deepEqual(record.fields.map((f) => [f.key, f.type]), [['login', undefined], ['password', 'secret']]);
+  const cancel = await saveEnvelope(link, 'sk-save-cancel');
+  assert.equal(cancel.status, 204, await cancel.clone().text());
+  await events.expect(3);
+  events.close();
+  assert.deepEqual(await saveStatus(link.sid), { state: 'cancelled' });
+  step('save, signed in: a known type (login-password) is accepted, a decline in the app reaches the page');
+}
+
+// Not signed in: the page shows the code of the app and asks before the records go out.
+assert.equal((await browser('GET', `${page}/logout`)).status, 302);
+assert.equal((await (await browser('GET', `${page}/me`)).json()).user, null);
+{
+  const { init, link, events } = await openSave('recovery-codes', false);
+  assert.equal(init.count, 1);
+  const code = await askSave(link);
+  await events.expect(1);
+
+  const waiting = await saveEnvelope(link, 'sk-save-claim', { code });
+  assert.equal(waiting.status, 202, await waiting.clone().text());
+  assert.equal(await waiting.text(), '');
+  await events.expect(2);
+  const shown = await saveStatus(link.sid);
+  assert.equal(shown.state, 'waiting');
+  assert.equal(shown.code, code, 'the page shows the code the app got');
+  assert.equal(shown.sender, phone.address);
+  // The app repeats the claim while the page thinks: nothing changes, nothing is signalled.
+  assert.equal((await saveEnvelope(link, 'sk-save-claim', { code })).status, 202);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await events.expect(2);
+  step('save, not signed in: the claim waits, the page got the code of the app');
+
+  const approve = await browser('POST', `${page}/api/sk/save/approve`, { sid: link.sid });
+  assert.equal(approve.status, 204, await approve.clone().text());
+  await events.expect(3);
+  assert.equal((await saveStatus(link.sid)).state, 'approved');
+  const claim = await saveEnvelope(link, 'sk-save-claim', { code });
+  assert.equal(claim.status, 200, await claim.clone().text());
+  const [record] = openPacket(link, await claim.text());
+  assert.equal(record.type, `${host}:recovery-codes`);
+  assert.equal(record.title, undefined);
+  assert.equal(record.fields.length, 1);
+  assert.match(record.fields[0].value, /^([0-9a-f]{10}\n){5}[0-9a-f]{10}$/);
+  await events.expect(4);
+  const done = await saveEnvelope(link, 'sk-save-done', { saved: 1 });
+  assert.equal(done.status, 204, await done.clone().text());
+  await events.expect(5);
+  events.close();
+  assert.deepEqual(await saveStatus(link.sid), { state: 'saved', sender: phone.address, saved: 1 });
+  step('save, not signed in: after "Hand over" on the page the packet passes checkSavePacket of the Node core');
+}
+
+// Not signed in, "Decline" on the page: the app that waits is refused.
+{
+  const { link, events } = await openSave('gift-card', false);
+  const code = await askSave(link);
+  assert.equal((await saveEnvelope(link, 'sk-save-claim', { code })).status, 202);
+  const decline = await browser('POST', `${page}/api/sk/save/decline`, { sid: link.sid });
+  assert.equal(decline.status, 204, await decline.clone().text());
+  await events.expect(3);
+  events.close();
+  assert.deepEqual(await saveStatus(link.sid), { state: 'declined' });
+  const claim = await saveEnvelope(link, 'sk-save-claim', { code });
+  assert.equal(claim.status, 403);
+  assert.equal((await claim.json()).error, 'declined');
+  step('save, not signed in: "Decline" on the page refuses the app (declined)');
+
+  // What the page cannot get: a sample the service does not know, and another browser's request.
+  const nothing = await browser('POST', `${page}/api/sk/save/init`, { sample: 'no-such-sample' });
+  assert.equal(nothing.status, 404);
+  assert.equal((await nothing.json()).error, 'nothing-to-save');
+  const mine = await openSave('password', false);
+  mine.events.close();
+  const theirs = await fetch(`${page}/api/sk/save/status?sid=${mine.link.sid}`, { headers: { cookie: 'demo_page=another-browser' } });
+  assert.equal((await theirs.json()).state, 'expired');
+  const foreign = await saveEnvelope({ ...mine.link, site: base ? host : `${mine.link.site}/elsewhere` }, 'sk-save-request');
+  assert.equal(foreign.status, 400);
+  assert.equal((await foreign.json()).error, 'bad-meta');
+  step('save: an unknown sample, another browser and another site get nothing');
 }
 
 console.log('cross-check passed');

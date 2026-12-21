@@ -2,7 +2,15 @@
 
 Minimal ASP.NET Core application with `AddSkLogin`/`MapSkLogin` and the widget:
 a page with a "Sign in" button, a cookie session, a card form filled from
-the vault, `GET /me`, `GET /logout`.
+the vault, three buttons that hand records to the vault (protocol § 4.8, a
+draft), `GET /me`, `GET /logout`.
+
+Saving to the vault has two branches. Signed in through Secret Keeper, the
+records go to the address of the session without a question on the page.
+Not signed in, the page shows the code of the app and asks "Hand over" or
+"Decline". The sample records are in `SaveSamples.cs`: a password (a type
+the app knows) and two types of the site's own, a gift card and recovery
+codes.
 
 The page does not poll: `OnState` of the service feeds a Server-Sent Events
 stream (`GET /api/sk-events?sid=…`) and the widget asks `status` on its
@@ -25,7 +33,13 @@ DEMO_FAKE_PHONE=1 dotnet run --project examples/AspNetCoreDemo
 curl -X POST 'http://localhost:5000/demo/phone?sid=…'           # request + code: signed in immediately
 curl -X POST 'http://localhost:5000/demo/phone?sid=…&show=1'    # request only, code in the response (for manual entry)
 curl -X POST 'http://localhost:5000/demo/phone?sid=…&cancel=1'  # request + cancel
+# a save: press one of the "Save to the vault" buttons, take the sid from the link, then
+curl -X POST 'http://localhost:5000/demo/phone/save?sid=…'           # takes the records; not signed in, it waits up to a minute for "Hand over" on the page
+curl -X POST 'http://localhost:5000/demo/phone/save?sid=…&cancel=1'  # takes the records and declines in the app
 ```
+
+The reply of `/demo/phone/save` names the records (type, title, number of
+fields), never their values.
 
 Several replicas on one Redis (the requests in `Paymastech.SkLogin.Redis`,
 the demo sessions and the signals of the event stream through the same
@@ -41,5 +55,6 @@ curl -X POST 'http://127.0.0.1:5001/demo/phone?sid=…'
 ```
 
 `wwwroot/sk-login-widget.js` is the built `@paymastech/sk-login-widget`
-(`sk-login-widget.global.js`, 0.9.0) from
+(`sk-login-widget.global.js`, 0.10.0-beta.1, the file of the package in the
+release `v0.10.0-beta.1`) from
 [Paymaster-Technologies/sk-login](https://github.com/Paymaster-Technologies/sk-login).

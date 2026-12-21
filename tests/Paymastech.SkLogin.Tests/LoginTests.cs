@@ -57,7 +57,8 @@ public class LoginTests
             Identity = _server,
             Site = Target,
             LegacyTargets = legacyTargets,
-            Access = b.Access ?? (address => ValueTask.FromResult(AccessDecision<string>.Granted("user:" + address))),
+            Access = b.AccessByRequest is null ? b.Access ?? (address => ValueTask.FromResult(AccessDecision<string>.Granted("user:" + address))) : null,
+            AccessByRequest = b.AccessByRequest,
             Ttl = b.Ttl ?? SkLogin.DefaultSidTtl,
             Messages = b.Messages,
             Geo = b.Geo,
@@ -70,6 +71,7 @@ public class LoginTests
     private sealed class SkLoginOptionsBuilder
     {
         public AccessDecider<string>? Access;
+        public RequestAccessDecider<string>? AccessByRequest;
         public TimeSpan? Ttl = null;
         public IReadOnlyDictionary<Lang, Messages>? Messages;
         public GeoLookup? Geo;
@@ -97,6 +99,8 @@ public class LoginTests
         Assert.StartsWith("sk://auth?", init.SchemeUrl);
         Assert.Equal(init.PayloadUrl.Split('?')[1], init.SchemeUrl.Split('?')[1]);
         Assert.Equal(_now + 120_000, init.ExpiresAt);
+        Assert.Equal(120_000, init.TtlMs);
+        Assert.Equal(120_000, init.ExpiresInMs);
         Assert.Equal("new", (await login.PollAsync(init.Sid)).State);
     }
 
@@ -204,6 +208,70 @@ public class LoginTests
         Assert.Equal("user:" + app.Keys.Address, poll.User);
         // The session is not issued a second time.
         Assert.Equal("expired", (await login.PollAsync(init.Sid)).State);
+    }
+
+    [Fact]
+    public async Task TellsTheAccessDeciderWhichRequestTheAddressProved()
+    {
+        var requests = new List<(string Address, AccessRequest Request)>();
+        var login = Login(b => b.AccessByRequest = (address, request) =>
+        {
+            requests.Add((address, request));
+            return ValueTask.FromResult(AccessDecision<string>.Granted("user:" + address));
+        });
+        var app = new FakeApp(login.ServerAddress);
+        var ctx = new RequestContext("203.0.113.9", "xunit");
+        var init = await login.InitAsync(ctx);
+        var code = app.CodeFrom(await login.HandleEnvelopeAsync(app.Request(init.Sid)), init.Sid);
+        await login.HandleEnvelopeAsync(app.Code(init.Sid, code));
+        Assert.Equal(new[] { (app.Keys.Address, new AccessRequest(init.Sid, ctx)) }, requests);
+
+        // The code typed into the browser asks the same way; a request opened without a context has none.
+        var typed = await login.InitAsync();
+        var typedCode = app.CodeFrom(await login.HandleEnvelopeAsync(app.Request(typed.Sid)), typed.Sid);
+        await login.SubmitCodeAsync(typed.Sid, typedCode);
+        Assert.Equal((app.Keys.Address, new AccessRequest(typed.Sid, null)), requests[1]);
+
+        // A second factor: the decider refuses an address that is not the one the request was made for.
+        var strict = Login(b => b.AccessByRequest = (address, request) => ValueTask.FromResult(request.Sid == init.Sid
+            ? AccessDecision<string>.Granted("user:" + address)
+            : AccessDecision<string>.Denied("wrong-account")));
+        var other = await strict.InitAsync();
+        var otherCode = app.CodeFrom(await strict.HandleEnvelopeAsync(app.Request(other.Sid)), other.Sid);
+        var e = await Assert.ThrowsAsync<LoginException>(() => strict.HandleEnvelopeAsync(app.Code(other.Sid, otherCode)));
+        Assert.Equal(403, e.Status);
+        Assert.Equal(RefusalCode.AccessDenied, e.Code);
+        Assert.Equal("wrong-account", e.Reason);
+        var poll = await strict.PollAsync(other.Sid);
+        Assert.Equal(("denied", "wrong-account"), (poll.State, poll.Reason));
+    }
+
+    [Fact]
+    public void TakesExactlyOneOfTheTwoAccessSettings()
+    {
+        AccessDecider<string> byAddress = a => ValueTask.FromResult(AccessDecision<string>.Granted(a));
+        RequestAccessDecider<string> byRequest = (a, _) => ValueTask.FromResult(AccessDecision<string>.Granted(a));
+        var none = Assert.Throws<ArgumentException>(() => new SkLogin<string>(new SkLoginOptions<string> { Identity = _server, Site = Target }));
+        Assert.Contains("exactly one of Access", none.Message);
+        var both = Assert.Throws<ArgumentException>(() => new SkLogin<string>(new SkLoginOptions<string> { Identity = _server, Site = Target, Access = byAddress, AccessByRequest = byRequest }));
+        Assert.Contains("exactly one of Access", both.Message);
+    }
+
+    [Fact]
+    public async Task PollReportsTheTimeLeftByTheServerClockWhileTheRequestIsOpen()
+    {
+        var login = Login();
+        var app = new FakeApp(login.ServerAddress);
+        var init = await login.InitAsync();
+        _now += 30_000;
+        Assert.Equal(new PollResult<string>("new", ExpiresInMs: 90_000), await login.PollAsync(init.Sid));
+        var code = app.CodeFrom(await login.HandleEnvelopeAsync(app.Request(init.Sid)), init.Sid);
+        _now += 10_000;
+        // The TTL restarted on the scan: the browser learns it from ExpiresInMs, not from its own clock.
+        Assert.Equal(new PollResult<string>("challenged", ExpiresInMs: 110_000), await login.PollAsync(init.Sid));
+        // A settled request has no countdown.
+        await login.HandleEnvelopeAsync(app.Code(init.Sid, code));
+        Assert.Null((await login.PollAsync(init.Sid)).ExpiresInMs);
     }
 
     [Fact]

@@ -6,7 +6,7 @@ using Paymastech.SkLogin.Crypto;
 namespace Paymastech.SkLogin;
 
 /// <summary>
-/// Who the service is, shared by sign-in (§ 4.5) and data requests (§ 4.6): a site
+/// Who the service is, shared by sign-in (§ 4.5), data requests (§ 4.6) and saving to the vault (§ 4.8): a site
 /// (site=&lt;site&gt;&amp;address=&lt;sk1…&gt; in the QR; the app derives the endpoints
 /// https://&lt;site&gt;/sk/login and https://&lt;site&gt;/sk/request and names the service by it)
 /// or an embedded target (target=&lt;id&gt;). The same id goes to meta.data.target of every
@@ -174,6 +174,7 @@ internal static class Wire
             var entry = await load();
             var read = entry.Rev;
             var change = await step(entry);
+            if (change.Skip) return change.Done();
             entry.Rev = read + 1;
             if (change.Delete)
             {
@@ -204,9 +205,11 @@ internal static class Wire
 }
 
 /// <summary>What a step does with the entry it changed: write it back or drop it; <see cref="Done"/> gives the
-/// answer (or throws the refusal) once that went through.</summary>
-internal readonly record struct Change<T>(bool Delete, Func<T> Done)
+/// answer (or throws the refusal) once that went through. <see cref="Skip"/>: the step changed nothing and
+/// there is nothing to write.</summary>
+internal readonly record struct Change<T>(bool Delete, Func<T> Done, bool Skip = false)
 {
     public static Change<T> Set(Func<T> done) => new(false, done);
     public static Change<T> Drop(Func<T> done) => new(true, done);
+    public static Change<T> Keep(Func<T> done) => new(false, done, true);
 }

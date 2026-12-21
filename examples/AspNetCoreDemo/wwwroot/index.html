@@ -31,6 +31,13 @@
 <p><label>Expiry <input id="exp" autocomplete="off" size="6"></label> <label>CVV <input id="cvv" autocomplete="off" size="4"></label></p>
 <p id="filled" class="muted"></p>
 
+<h2>Save to the vault</h2>
+<p class="muted">The site hands records to Secret Keeper (protocol § 4.8, a draft). Signed in, the records go
+  to your address at once. Not signed in, the page shows the code of the app and asks before handing them over.
+  Everything here is made up.</p>
+<p><button type="button" data-save="password">A password</button> <button type="button" data-save="gift-card">A gift card</button> <button type="button" data-save="recovery-codes">Recovery codes</button></p>
+<p id="saved" class="muted"></p>
+
 <!-- Every URL here is relative: the page works at the root of the host and below it (SK_PATH_BASE). -->
 <script src="sk-login-widget.js"></script>
 <script>
@@ -38,6 +45,7 @@
   const logout = document.getElementById('logout');
   const result = document.getElementById('result');
   const filled = document.getElementById('filled');
+  const savedNote = document.getElementById('saved');
   // The widget takes an absolute path: the folder of this page plus the route prefix.
   const apiBase = new URL('api/sk', location.href).pathname;
   fetch('me').then((r) => r.json()).then(({ user }) => {
@@ -78,6 +86,18 @@
   });
   // Only what the form has fields for: the billing address is not asked.
   document.getElementById('fill').addEventListener('click', () => fill.open('card-details', { fields: ['holder', 'pan', 'exp'] }));
+
+  const save = SkLoginWidget.mountSkSave({
+    transport: { ...SkLoginWidget.httpSaveTransport(apiBase, fetchOpts), subscribe: events },
+    lang: 'en',
+    onSaved: ({ saved, sender }) => { savedNote.textContent = 'Records in the vault: ' + saved + ', taken by ' + sender; },
+    onCancelled: () => { savedNote.textContent = 'Declined in the app'; },
+    onDeclined: () => { savedNote.textContent = 'Declined on the page'; },
+  });
+  // The page names a sample, the server decides what the records are and whom they go to.
+  for (const button of document.querySelectorAll('[data-save]')) {
+    button.addEventListener('click', () => save.open({ sample: button.dataset.save }));
+  }
 </script>
 </body>
 </html>

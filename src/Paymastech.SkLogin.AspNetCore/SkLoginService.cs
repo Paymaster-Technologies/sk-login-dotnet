@@ -26,6 +26,8 @@ public sealed class SkLoginService<TUser>
     public SkLogin<TUser> Core { get; }
     /// <summary>Data requests (protocol § 4.6); null without the DataRequest option.</summary>
     public SkDataRequest? Request { get; }
+    /// <summary>Saving to the vault (protocol § 4.8); null without the Save option.</summary>
+    public SkSave? Save { get; }
     public string ServerAddress => Core.ServerAddress;
 
     public SkLoginService(SkLoginServiceOptions<TUser> options)
@@ -34,6 +36,7 @@ public sealed class SkLoginService<TUser>
         var core = options.ToCore();
         Core = new SkLogin<TUser>(core);
         Request = options.ToDataRequest(core.Identity);
+        Save = options.ToSave(core.Identity);
     }
 
     /// <summary>The browser behind the request: for the context lines of challenge v2.</summary>
@@ -54,6 +57,7 @@ public sealed class SkLoginService<TUser>
             ["schemeUrl"] = init.SchemeUrl,
             ["expiresAt"] = init.ExpiresAt,
             ["ttlMs"] = init.TtlMs,
+            ["expiresInMs"] = init.ExpiresInMs,
         };
         if (Options.Qr) result["qrSvg"] = QrSvg(init.PayloadUrl);
         return result;
@@ -89,6 +93,40 @@ public sealed class SkLoginService<TUser>
 
     public Task<DataReply> HandleDataEnvelopeAsync(string body, Lang lang, CancellationToken ct = default) => DataRequest().HandleEnvelopeAsync(body, lang, ct);
     public Task<DataRequestPoll> PollRequestAsync(string sid, string owner, CancellationToken ct = default) => DataRequest().PollAsync(sid, owner, ct);
+
+    /// <summary>A save request plus (by default) the QR as SVG: <paramref name="records"/> go to the person of
+    /// the page session <paramref name="owner"/>; <paramref name="address"/> binds the request to the profile
+    /// the person signed in with, <paramref name="items"/> are the service's lines about the request for the
+    /// app's screen.</summary>
+    /// <exception cref="InvalidOperationException">saving is not configured</exception>
+    /// <exception cref="SavePacketException">the app would refuse the records</exception>
+    public async Task<Dictionary<string, object?>> InitSaveAsync(HttpContext http, IEnumerable<SaveRecord> records, string owner, string? address = null, IEnumerable<ContextItem>? items = null, CancellationToken ct = default)
+    {
+        var init = await Saving().InitAsync(records, owner, ContextOf(http), address, items, ct);
+        var result = new Dictionary<string, object?>
+        {
+            ["sid"] = init.Sid,
+            ["count"] = init.Count,
+            ["bound"] = init.Bound,
+            ["payloadUrl"] = init.PayloadUrl,
+            ["schemeUrl"] = init.SchemeUrl,
+            ["expiresAt"] = init.ExpiresAt,
+            ["ttlMs"] = init.TtlMs,
+            ["expiresInMs"] = init.ExpiresInMs,
+        };
+        if (Options.Qr) result["qrSvg"] = QrSvg(init.PayloadUrl);
+        return result;
+    }
+
+    public Task<SaveReply> HandleSaveEnvelopeAsync(string body, Lang lang, CancellationToken ct = default) => Saving().HandleEnvelopeAsync(body, lang, ct);
+    public Task<SavePoll> PollSaveAsync(string sid, string owner, CancellationToken ct = default) => Saving().PollAsync(sid, owner, ct);
+    /// <summary>"Hand over" on the page, see <see cref="SkSave.ApproveAsync"/>.</summary>
+    public Task ApproveSaveAsync(string sid, string owner, CancellationToken ct = default) => Saving().ApproveAsync(sid, owner, ct);
+    /// <summary>"Decline" on the page, see <see cref="SkSave.DeclineAsync"/>.</summary>
+    public Task DeclineSaveAsync(string sid, string owner, CancellationToken ct = default) => Saving().DeclineAsync(sid, owner, ct);
+
+    private SkSave Saving() =>
+        Save ?? throw new InvalidOperationException("SkLogin: saving to the vault is not configured (the Save option)");
 
     private SkDataRequest DataRequest() =>
         Request ?? throw new InvalidOperationException("SkLogin: data requests are not configured (the DataRequest option)");

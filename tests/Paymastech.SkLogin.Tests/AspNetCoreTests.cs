@@ -108,8 +108,13 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         var sid = init.GetProperty("sid").GetString()!;
         Assert.Contains("<svg", init.GetProperty("qrSvg").GetString());
         Assert.Contains($"sid={sid}", init.GetProperty("payloadUrl").GetString());
+        // The widget counts down by the server clock: the time left comes with init and with every open status.
+        Assert.Equal(120_000, init.GetProperty("ttlMs").GetInt64());
+        Assert.Equal(120_000, init.GetProperty("expiresInMs").GetInt64());
 
-        Assert.Equal("new", (await Json(await _client.GetAsync($"/auth/sk/status?sid={sid}"))).GetProperty("state").GetString());
+        var fresh = await Json(await _client.GetAsync($"/auth/sk/status?sid={sid}"));
+        Assert.Equal("new", fresh.GetProperty("state").GetString());
+        Assert.InRange(fresh.GetProperty("expiresInMs").GetInt64(), 100_000, 120_000);
 
         var challengeRes = await PostEnvelope("sk-login", sid, challenge: 2);
         Assert.Equal(HttpStatusCode.OK, challengeRes.StatusCode);
@@ -119,7 +124,9 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         var code = challenge.GetProperty("code").GetString()!;
         Assert.Contains(challenge.GetProperty("items").EnumerateArray(), i => i.GetProperty("name").GetString() == "Browser");
 
-        Assert.Equal("challenged", (await Json(await _client.GetAsync($"/auth/sk/status?sid={sid}"))).GetProperty("state").GetString());
+        var scanned = await Json(await _client.GetAsync($"/auth/sk/status?sid={sid}"));
+        Assert.Equal("challenged", scanned.GetProperty("state").GetString());
+        Assert.InRange(scanned.GetProperty("expiresInMs").GetInt64(), 100_000, 120_000);
 
         var codeRes = await PostEnvelope("sk-login-code", sid, code);
         Assert.Equal(HttpStatusCode.OK, codeRes.StatusCode);
@@ -130,6 +137,7 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         Assert.Equal("authenticated", status.GetProperty("state").GetString());
         Assert.Equal("t-Ann", status.GetProperty("token").GetString());
         Assert.Contains("session=Ann", statusRes.Headers.GetValues("set-cookie").Single());
+        Assert.False(status.TryGetProperty("expiresInMs", out _));
 
         Assert.Equal("expired", (await Json(await _client.GetAsync($"/auth/sk/status?sid={sid}"))).GetProperty("state").GetString());
     }
@@ -193,5 +201,52 @@ public sealed class AspNetCoreTests : IAsyncLifetime
         var m = await Json(manual);
         Assert.True(m.GetProperty("denied").GetBoolean());
         Assert.Equal("blocked", m.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task TheAccessSettingWithTheRequestSeesTheSidAndTheBrowserOfThePage()
+    {
+        var seen = new List<AccessRequest>();
+        var options = new SkLoginServiceOptions<User>
+        {
+            Mnemonic = string.Join(' ', Identity.GenerateMnemonic()),
+            Target = new SkLoginTarget { Site = Site },
+            AccessByRequest = (address, request) =>
+            {
+                seen.Add(request);
+                return ValueTask.FromResult(AccessDecision<User>.Granted(new User(address, "Ann")));
+            },
+        };
+        using var host = await new HostBuilder()
+            .ConfigureWebHost(web => web.UseTestServer().ConfigureServices(services =>
+            {
+                services.AddRouting();
+                services.AddSingleton(new SkLoginService<User>(options));
+            }).Configure(app =>
+            {
+                app.UseRouting();
+                app.UseEndpoints(e => e.MapSkLogin<User>());
+            }))
+            .StartAsync();
+        using var client = host.GetTestClient();
+        var address = host.Services.GetRequiredService<SkLoginService<User>>().ServerAddress;
+
+        var init = new HttpRequestMessage(HttpMethod.Post, "/api/sk/init");
+        init.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 Firefox/130.0");
+        init.Headers.TryAddWithoutValidation("X-Forwarded-For", "203.0.113.9");
+        var sid = (await Json(await client.SendAsync(init))).GetProperty("sid").GetString()!;
+        Task<HttpResponseMessage> Post(string type, string text) => client.PostAsync("/sk/login", new StringContent(
+            Envelope.Encrypt(Phone, address, text, SkLogin.LoginMeta(Site, type, sid)), Encoding.UTF8, "text/plain"));
+        var code = Envelope.Decrypt(Phone.X25519Private, await (await Post("sk-login", "")).Content.ReadAsStringAsync()).Text;
+        Assert.Equal(HttpStatusCode.OK, (await Post("sk-login-code", code)).StatusCode);
+        Assert.Equal(new[] { new AccessRequest(sid, new RequestContext("203.0.113.9", "Mozilla/5.0 Firefox/130.0")) }, seen);
+        await host.StopAsync();
+
+        // Exactly one of the two settings: both or none is a configuration error.
+        AccessDecider<User> byAddress = a => ValueTask.FromResult(AccessDecision<User>.Granted(new User(a, "Ann")));
+        var both = new SkLoginServiceOptions<User> { Mnemonic = options.Mnemonic, Target = options.Target, Access = byAddress, AccessByRequest = options.AccessByRequest };
+        Assert.Contains("exactly one of Access", Assert.Throws<InvalidOperationException>(() => new SkLoginService<User>(both)).Message);
+        var none = new SkLoginServiceOptions<User> { Mnemonic = options.Mnemonic, Target = options.Target };
+        Assert.Contains("exactly one of Access", Assert.Throws<InvalidOperationException>(() => new SkLoginService<User>(none)).Message);
     }
 }

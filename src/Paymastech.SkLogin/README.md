@@ -1,7 +1,7 @@
 # Paymastech.SkLogin
 
-Server side of sign-in with Secret Keeper and of data requests from its
-vault, without any web framework dependency (`net7.0`, `net8.0`): envelope
+Server side of sign-in with Secret Keeper, of data requests from its
+vault and of saving records to it (a draft), without any web framework dependency (`net7.0`, `net8.0`): envelope
 cryptography (X25519, XChaCha20-Poly1305, HKDF, BIP-39, bech32 on
 BouncyCastle), requests keyed by sid, a challenge with a 6-digit code and
 browser context, code verification, the admission decision, and the
@@ -25,9 +25,11 @@ var sk = new SkLogin<User>(new SkLoginOptions<User>
     Identity = Identity.FromMnemonic(Environment.GetEnvironmentVariable("SK_SERVER_MNEMONIC")!),
     Site = "api.example.com",   // your public host, or host/path for an application below its root: the QR carries it with the server address, the app posts to https://<site>/sk/login
     Access = async address => await users.Has(address) ? AccessDecision<User>.Granted(await users.Get(address)) : AccessDecision<User>.Denied("unknown"),
+    // or, instead of Access, the decision with the request at hand (its sid and the browser context):
+    // AccessByRequest = async (address, request) => ...
 });
 
-// POST init (browser): QR and sid
+// POST init (browser): QR and sid; init.ExpiresInMs is the time left by the server clock
 var init = await sk.InitAsync(Context.FromHeaders(name => headers[name], remoteIp));
 
 // POST /sk/login (phone, text/plain)
@@ -68,5 +70,28 @@ var poll = await data.PollAsync(sid, owner);    // poll.State == "filled" -> pol
 On a staging environment set `TestMode = true` in the options: the link
 carries `mode=test`, the app sends the values partly masked, and
 `poll.Masked` tells the page that they are not real data.
+
+Saving to the vault (protocol § 4.8, a draft that may still change; it
+needs a Secret Keeper build that knows the exchange) is `SkSave`: the
+site hands records to the person, the app stores them.
+
+```csharp
+var save = new SkSave(new SkSaveOptions { Identity = identity, Site = "api.example.com" });
+
+// POST save/init (page with a session). address: the sk1… address the person signed in with;
+// with it only that profile gets the records, without it the page must show the code and ask.
+var init = await save.InitAsync(records, owner, ctx, address: user.SkAddress);   // SavePacketException: the app would refuse the records
+
+// POST /sk/save (phone, text/plain)
+var reply = await save.HandleEnvelopeAsync(bodyText, lang);
+// Challenge and Packet -> respond with reply.Armored as text/plain; Waiting -> 202; Saved and Cancelled -> 204
+
+// GET save/status (page), and the answer of the page when the state is "waiting" (poll.Code to show)
+var poll = await save.PollAsync(sid, owner);
+await save.ApproveAsync(sid, owner);    // "Hand over"; DeclineAsync for "Decline"
+```
+
+`SavePacket.Check(text, site)` is the check of a packet by the rules of
+the app, `SavePacket.Text(records, site)` the packet of your records.
 
 Protocol, API and how the app finds your server: [repository README](https://github.com/Paymaster-Technologies/sk-login-dotnet#readme).

@@ -15,6 +15,8 @@ public static class RefusalCode
     /// <summary>Data request: a record of another kind than the one asked for, or values that are not a record.</summary>
     public const string KindMismatch = "kind-mismatch";
     public const string AccessDenied = "access-denied";
+    /// <summary>Saving to the vault: the transfer was declined on the page of the site.</summary>
+    public const string Declined = "declined";
 }
 
 /// <summary>Protocol error: HTTP status, reason code and a message for the user;
@@ -58,6 +60,15 @@ public sealed class AccessDecision<TUser>
 /// <summary>Who gets in. Called once per sign-in, after the code has been verified.</summary>
 public delegate ValueTask<AccessDecision<TUser>> AccessDecider<TUser>(string address);
 
+/// <summary>The request the decision is about: lets the service tie the proven address to the account the
+/// request was created for (second factor, binding) and refuse right here, so the app shows the refusal too.</summary>
+/// <param name="Sid">The request.</param>
+/// <param name="Ctx">The browser that opened the request, as given to InitAsync.</param>
+public sealed record AccessRequest(string Sid, RequestContext? Ctx);
+
+/// <summary>Who gets in, knowing the request the address proved. Called once per sign-in, after the code has been verified.</summary>
+public delegate ValueTask<AccessDecision<TUser>> RequestAccessDecider<TUser>(string address, AccessRequest request);
+
 public sealed class SkLoginOptions<TUser>
 {
     /// <summary>Server identity; its sk1… address goes into the QR next to the site.</summary>
@@ -73,7 +84,11 @@ public sealed class SkLoginOptions<TUser>
     /// <summary>Other meta.data.target values to accept for a while, for example the embedded id a site had
     /// before it moved to Site (older app builds still send it).</summary>
     public IReadOnlyCollection<string>? LegacyTargets { get; init; }
-    public required AccessDecider<TUser> Access { get; init; }
+    /// <summary>Who gets in, by the address alone. Exactly one of Access and AccessByRequest.</summary>
+    public AccessDecider<TUser>? Access { get; init; }
+    /// <summary>Who gets in, by the address and the request it proved (its sid and the browser that opened it).
+    /// Exactly one of Access and AccessByRequest.</summary>
+    public RequestAccessDecider<TUser>? AccessByRequest { get; init; }
     public IPendingStore<TUser>? Store { get; init; }
     public TimeSpan Ttl { get; init; } = SkLogin.DefaultSidTtl;
     /// <summary>A request moved to a new state (challenged, authenticated, denied, cancelled): the moment to signal
@@ -93,7 +108,13 @@ public sealed class SkLoginOptions<TUser>
 /// <param name="State">Its new state, as the poll names it: challenged, authenticated, denied, cancelled.</param>
 public sealed record LoginStateEvent(string Sid, string State);
 
-public sealed record InitResult(string Sid, string PayloadUrl, string SchemeUrl, long ExpiresAt, long TtlMs);
+/// <param name="Sid">One-time request id.</param>
+/// <param name="PayloadUrl">QR string and universal link.</param>
+/// <param name="SchemeUrl">The same query on the custom scheme, for the button on the same device.</param>
+/// <param name="ExpiresAt">Deadline by the server clock, Unix ms.</param>
+/// <param name="TtlMs">Request lifetime, ms.</param>
+/// <param name="ExpiresInMs">Time left by the server clock; equals TtlMs here, see <see cref="PollResult{TUser}"/>.</param>
+public sealed record InitResult(string Sid, string PayloadUrl, string SchemeUrl, long ExpiresAt, long TtlMs, long ExpiresInMs);
 
 public abstract record EnvelopeReply
 {
@@ -105,8 +126,10 @@ public abstract record EnvelopeReply
     public sealed record Cancelled : EnvelopeReply;
 }
 
-/// <summary>State for the browser: new, challenged, authenticated, denied, cancelled, expired.</summary>
-public sealed record PollResult<TUser>(string State, TUser? User = default, string? Reason = null);
+/// <summary>State for the browser: new, challenged, authenticated, denied, cancelled, expired.
+/// <paramref name="ExpiresInMs"/> comes with an open request (new, challenged): time left by the server clock, so
+/// the browser's countdown follows the server (the TTL restarts on challenged) without comparing clocks.</summary>
+public sealed record PollResult<TUser>(string State, TUser? User = default, string? Reason = null, long? ExpiresInMs = null);
 
 public static class SkLogin
 {
@@ -117,6 +140,8 @@ public static class SkLogin
     public const string LoginPath = "/sk/login";
     /// <summary>Path the app posts data request envelopes to, below the site from the QR.</summary>
     public const string RequestPath = "/sk/request";
+    /// <summary>Path the app posts save envelopes to, below the site from the QR.</summary>
+    public const string SavePath = "/sk/save";
     /// <summary>The host part of site as the app accepts it (lib/services/sk_login.dart): ASCII labels of letters,
     /// digits and hyphens, at least one dot, no scheme or port; IP literals and localhost are not
     /// services. IDN hosts go in punycode.</summary>
@@ -174,7 +199,7 @@ public static class SkLogin
 public sealed class SkLogin<TUser>
 {
     private readonly IdentityKeys _identity;
-    private readonly AccessDecider<TUser> _access;
+    private readonly RequestAccessDecider<TUser> _access;
     private readonly IPendingStore<TUser> _store;
     private readonly Describe _describe;
     private readonly Func<LoginStateEvent, Task>? _onState;
@@ -190,13 +215,17 @@ public sealed class SkLogin<TUser>
     public string ServerAddress => _identity.Address;
     public IReadOnlyDictionary<Lang, Messages> Messages => _messages;
 
-    /// <exception cref="ArgumentException">neither or both of Site and Target are set, or Site is not in the form the app accepts</exception>
+    /// <exception cref="ArgumentException">neither or both of Site and Target are set, Site is not in the form
+    /// the app accepts, or neither or both of Access and AccessByRequest are set</exception>
     public SkLogin(SkLoginOptions<TUser> options)
     {
         _onState = options.OnState;
         _identity = options.Identity;
         _service = new Service(options.Site, options.Target, options.LegacyTargets, nameof(options));
-        _access = options.Access;
+        if ((options.Access is null) == (options.AccessByRequest is null))
+            throw new ArgumentException("SkLogin: set exactly one of Access (by the address) or AccessByRequest (by the address and the request)", nameof(options));
+        var byAddress = options.Access;
+        _access = options.AccessByRequest ?? ((address, _) => byAddress!(address));
         Ttl = options.Ttl;
         _now = options.Now ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _store = options.Store ?? new MemoryPendingStore<TUser>(_now);
@@ -218,7 +247,7 @@ public sealed class SkLogin<TUser>
         var entry = new Pending<TUser> { Sid = sid, CreatedAt = createdAt, ExpiresAt = expiresAt, State = PendingState.New, Ctx = ctx };
         await _store.SetAsync(entry, Lifetime(entry), ct: ct);
         var query = _service.Query(sid, ServerAddress);
-        return new InitResult(sid, $"{SkLogin.AuthUrl}?{query}", $"{SkLogin.AuthSchemeUrl}?{query}", expiresAt, Wire.Ms(Ttl));
+        return new InitResult(sid, $"{SkLogin.AuthUrl}?{query}", $"{SkLogin.AuthSchemeUrl}?{query}", expiresAt, Wire.Ms(Ttl), Wire.Ms(Ttl));
     }
 
     /// <summary>meta.data.target of an incoming envelope is for this service (Target or one of LegacyTargets).</summary>
@@ -256,7 +285,7 @@ public sealed class SkLogin<TUser>
                     if (entry.State != PendingState.Challenged || entry.Sender != sender)
                         throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this sender");
                     if (!Wire.CodeMatches(entry.Code, content.Text)) return Wire.WrongCode<EnvelopeReply>(++entry.CodeAttempts);
-                    decision ??= await _access(sender);
+                    decision ??= await _access(sender, new AccessRequest(entry.Sid, entry.Ctx));
                     entry.Code = null;
                     if (!decision.IsGranted) return Refuse<EnvelopeReply>(entry, decision, lang);
                     entry.State = PendingState.Authenticated;
@@ -289,7 +318,7 @@ public sealed class SkLogin<TUser>
             if (entry.State != PendingState.Challenged || entry.Sender is null)
                 throw new LoginException(409, RefusalCode.InProgress, "no challenge is waiting for this request");
             if (!Wire.CodeMatches(entry.Code, code)) return Wire.WrongCode<TUser>(++entry.CodeAttempts);
-            decision ??= await _access(entry.Sender);
+            decision ??= await _access(entry.Sender, new AccessRequest(entry.Sid, entry.Ctx));
             entry.Code = null;
             if (!decision.IsGranted) return Refuse<TUser>(entry, decision, lang);
             var user = decision.User!;
@@ -315,6 +344,7 @@ public sealed class SkLogin<TUser>
             return new PollResult<TUser>("authenticated", entry.User);
         }
         if (entry.State == PendingState.Denied) return new PollResult<TUser>("denied", default, entry.Denied);
+        if (open) return new PollResult<TUser>(SkLogin.StateName(entry.State), ExpiresInMs: entry.ExpiresAt - now);
         return new PollResult<TUser>(SkLogin.StateName(entry.State));
     }
 

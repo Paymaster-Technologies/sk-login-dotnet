@@ -57,6 +57,10 @@ internal sealed class JsonDataStore : JsonStore<DataPending>, IDataRequestStore
 {
 }
 
+internal sealed class JsonSaveStore : JsonStore<SavePending>, ISaveStore
+{
+}
+
 /// <summary>Requests that arrive together.</summary>
 internal static class Together
 {
@@ -215,5 +219,40 @@ public class JsonStoreKeepsTheContract
         var (takers, _) = await Together.Run(8, _ => store.DeleteAsync("s", 1));
         Assert.Equal(1, takers.Count(won => won));
         Assert.Equal(0, store.Count);
+    }
+}
+
+/// <summary>The memory store of save requests keeps the same promises: it holds the records of the service
+/// until the app takes them.</summary>
+public class MemorySaveStoreTests
+{
+    private long _now = 1_700_000_000_000;
+
+    private static SavePending Entry(long rev = 0, string? packet = "{\"v\":1}") =>
+        new() { Sid = "s", Rev = rev, Owner = "o", State = SaveState.Challenged, Packet = packet, Count = 1, Items = new() { new ContextItem("Order", "#17") } };
+
+    [Fact]
+    public async Task HandsOutCopiesWritesUnderTheRevisionAndDropsWhenTheLifetimeIsOver()
+    {
+        var store = new MemorySaveStore(() => _now);
+        var given = Entry();
+        Assert.True(await store.SetAsync(given, TimeSpan.FromMinutes(1)));
+        given.Packet = "changed after set";
+        var read = (await store.GetAsync("s"))!;
+        Assert.Equal(("{\"v\":1}", SaveState.Challenged, "#17"), (read.Packet, read.State, read.Items![0].Value));
+        read.Packet = "changed after get";
+        Assert.Equal("{\"v\":1}", (await store.GetAsync("s"))!.Packet);
+
+        // The hand-over wipes the packet under the revision that was read; a stale writer does not bring it back.
+        Assert.True(await store.SetAsync(Entry(1, null), TimeSpan.FromMinutes(1), 0));
+        Assert.False(await store.SetAsync(Entry(1), TimeSpan.FromMinutes(1), 0));
+        Assert.Null((await store.GetAsync("s"))!.Packet);
+        Assert.False(await store.DeleteAsync("s", 0));
+        Assert.Equal(1, store.Count);
+
+        _now += 60_001;
+        Assert.Null(await store.GetAsync("s"));
+        Assert.Equal(0, store.Count);
+        Assert.False(await store.SetAsync(Entry(2), TimeSpan.FromMinutes(1), 1));
     }
 }

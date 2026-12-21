@@ -5,11 +5,12 @@ namespace Paymastech.SkLogin.Redis;
 
 /// <summary>
 /// The request store for a service that runs on several replicas; <see cref="RedisPendingStore{TUser}"/> keeps
-/// sign-in requests, <see cref="RedisDataRequestStore"/> data requests.
+/// sign-in requests, <see cref="RedisDataRequestStore"/> data requests, <see cref="RedisSaveStore"/> save requests.
 ///
 /// A request is a Redis hash of two fields: rev, the revision in the clear, and data, the entry sealed with a
 /// key derived from the server seed phrase (<see cref="EntrySeal"/>). Redis therefore sees the sid, the revision
-/// and the time to live, and nothing of the entry: neither the code nor the values the user sent. The lifetime is
+/// and the time to live, and nothing of the entry: neither the code, nor the values the user sent, nor the
+/// records the service hands over. The lifetime is
 /// PEXPIRE with the ttl the core gives.
 ///
 /// A conditional write or delete is one Lua script: compare rev with the expected one, then write. Redis runs a
@@ -93,6 +94,16 @@ public sealed class RedisDataRequestStore : RedisSidStore<DataPending>, IDataReq
 {
     /// <inheritdoc cref="RedisSidStore{TEntry}(IDatabase, IdentityKeys, string)"/>
     public RedisDataRequestStore(IDatabase redis, IdentityKeys identity, string prefix = DefaultPrefix) : base(redis, identity, prefix)
+    {
+    }
+}
+
+/// <summary>Save requests in Redis: Store of the save options. Until the app takes the packet the entry holds
+/// the records the service hands over, sealed.</summary>
+public sealed class RedisSaveStore : RedisSidStore<SavePending>, ISaveStore
+{
+    /// <inheritdoc cref="RedisSidStore{TEntry}(IDatabase, IdentityKeys, string)"/>
+    public RedisSaveStore(IDatabase redis, IdentityKeys identity, string prefix = DefaultPrefix) : base(redis, identity, prefix)
     {
     }
 }

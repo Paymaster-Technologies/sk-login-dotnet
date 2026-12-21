@@ -8,7 +8,10 @@ sees only the user's address.
 
 The same exchange fills a form from the user's vault: the page asks for a
 card, a login or personal data, the user confirms in the app, and the
-fields fill in ([Data requests](#data-requests)).
+fields fill in ([Data requests](#data-requests)). In the other direction
+the site hands records to the user's vault
+([Saving to the vault](#saving-to-the-vault-draft), a draft in a
+pre-release).
 
 This is the .NET implementation of the same protocol as
 [Paymaster-Technologies/sk-login](https://github.com/Paymaster-Technologies/sk-login) (Node:
@@ -21,10 +24,10 @@ For Python there is
 
 | Package | What it is |
 | --- | --- |
-| [`Paymastech.SkLogin`](src/Paymastech.SkLogin) | The protocol without any web framework dependency: envelope cryptography (X25519, XChaCha20-Poly1305, BIP-39, bech32), sign-in (`SkLogin<TUser>`) and data requests (`SkDataRequest`), challenge code, verification, request stores. `net7.0`, `net8.0`. |
-| [`Paymastech.SkLogin.AspNetCore`](src/Paymastech.SkLogin.AspNetCore) | `AddSkLogin` + `MapSkLogin`: `/sk/login` and `/sk/request` for the app, browser endpoints for the widget, QR as SVG. Minimal APIs, also suitable for apps built on MVC controllers. |
+| [`Paymastech.SkLogin`](src/Paymastech.SkLogin) | The protocol without any web framework dependency: envelope cryptography (X25519, XChaCha20-Poly1305, BIP-39, bech32), sign-in (`SkLogin<TUser>`), data requests (`SkDataRequest`) and saving to the vault (`SkSave`, a draft), challenge code, verification, request stores. `net7.0`, `net8.0`. |
+| [`Paymastech.SkLogin.AspNetCore`](src/Paymastech.SkLogin.AspNetCore) | `AddSkLogin` + `MapSkLogin`: `/sk/login`, `/sk/request` and `/sk/save` for the app, browser endpoints for the widget, QR as SVG. Minimal APIs, also suitable for apps built on MVC controllers. |
 | [`Paymastech.SkLogin.Redis`](src/Paymastech.SkLogin.Redis) | Request stores in Redis (StackExchange.Redis) for a service on several replicas: atomic by revision, entries encrypted with a key derived from the server seed phrase. See ["Running in a cluster"](#running-in-a-cluster). |
-| [`examples/AspNetCoreDemo`](examples/AspNetCoreDemo) | A working application: module + widget + cookie session + a card form filled from the vault, events instead of polling, optionally several replicas on one Redis, plus a phone emulation for development. |
+| [`examples/AspNetCoreDemo`](examples/AspNetCoreDemo) | A working application: module + widget + cookie session + a card form filled from the vault, sample records saved to the vault, events instead of polling, optionally several replicas on one Redis, plus a phone emulation for development. |
 
 ## Quick start
 
@@ -204,14 +207,161 @@ the widget passes `masked: true` to `onFilled`. Treat such values as a
 sample of the format, not as data: do not store them. Keep the option off
 in production: the form would be filled with asterisks.
 
+## Saving to the vault (draft)
+
+> A draft: protocol § 4.8 is not final and the format may still change.
+> It ships only in the pre-release `0.6.0-beta.1` and needs a Secret
+> Keeper build that knows the exchange (a beta; released builds answer
+> that the link is not supported). Do not build production flows on it yet.
+
+The `.nupkg` files of the pre-release are attached to its
+[release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.6.0-beta.1);
+the widget with `mountSkSave` is `@paymastech/sk-login-widget`
+`0.10.0-beta.1` from the Node repository.
+
+The mirror of a data request: the site hands records to the person and
+the app stores them in the vault. The records travel in an envelope
+encrypted to the app, never in a link: the link (the QR, the button)
+carries only a one-time sid, the site and the server address, as in
+sign-in. The app asks the person once, on its own screen, with the
+records in front of them; the page never sees what was saved, only how
+many records.
+
+```csharp
+// server: records come from your own data for the session, never from the page
+builder.Services.AddSkLogin<User>(o =>
+{
+    // ...
+    o.Save = new SkSaveServiceOptions
+    {
+        Owner = http => ValueTask.FromResult(
+            http.Request.Cookies.TryGetValue("session", out var token) ? SkDataRequest.OwnerKey(token) : null),
+        Offer = async (http, payload) =>
+        {
+            var user = await sessions.UserOfAsync(http);
+            var id = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("card", out var card) ? card.GetString() : null;
+            var gift = await giftCards.IssuedForAsync(user, id);
+            if (gift is null) return null;                  // 404 nothing-to-save
+            return new SaveOffer(
+                new[]
+                {
+                    new SaveRecord
+                    {
+                        Type = "shop.example:gift-card",    // your own type: <host>:<name>
+                        TypeName = "Gift card",             // captions are yours, in the language of the page
+                        Title = $"Gift card for {gift.AmountText}",
+                        Description = "Name the code at the checkout.",
+                        Fields = new[]
+                        {
+                            new SaveField { Key = "number", Name = "Number", Value = gift.Number },
+                            new SaveField { Key = "code", Name = "Code", Value = gift.Code, Type = SaveFieldKind.Secret },
+                        },
+                    },
+                },
+                Address: user.SkAddress);                   // signed in through Secret Keeper: see below
+        },
+    };
+});
+```
+
+```html
+<script>
+  const save = SkLoginWidget.mountSkSave({ apiBase: '/api/sk', lang: 'en', onSaved: ({ saved }) => showSaved(saved) });
+  document.querySelector('#to-vault').addEventListener('click', () => save.open({ card: 'c-17' }));
+</script>
+```
+
+`MapSkLogin` maps `POST /sk/save` for the app next to `/sk/login` and the
+page routes `save/init`, `save/status`, `save/approve` and `save/decline`
+under the prefix. A service that starts the request from its own
+controller leaves `Offer` unset and calls
+`SkLoginService<TUser>.InitSaveAsync(http, records, owner, address)`.
+
+### Who gets the records
+
+Whoever scans the QR first makes the request, so the server must know it
+hands the records to the right person. There are two ways, and the server
+picks one per request:
+
+- **Bound to an address** (`Address` of the offer): the person signed in
+  to the site through Secret Keeper, so the site knows their `sk1…`
+  address. Only that profile gets the records, and it gets them at once,
+  with no question on the page. Any other profile is refused
+  (`access-denied`) and does not take the request. Use this whenever the
+  address is known: it is the stronger way.
+- **Confirmation on the page** (no `Address`): after the scan the app
+  shows a code, the popup shows the same code with "Hand over" and
+  "Decline". The records leave the server only after "Hand over". The
+  person must compare the codes: a stranger who scanned the QR sees a code
+  too, and only the comparison tells the two apart. This is as strong as
+  the person is attentive.
+
+### Records
+
+A packet holds up to 20 records; the whole packet is at most 64 KiB.
+
+| Property | Meaning |
+| --- | --- |
+| `Type` | A known type (`login-password`, `totp`, `text-note`, `links`): the app stores a record of its own kind. Or your own type `<host>:<name>`, lower-case: the app stores it in the general form ("site data") and shows it by your captions |
+| `TypeName` | The type for the person ("Gift card"), at most 100 characters |
+| `Title` | The record name, optional; without it the record is named `TypeName` |
+| `Description` | What the record is and how to use it, optional, at most 500 characters |
+| `Fields` | 1 to 30 fields: `SaveField { Key?, Name, Value, Type? }`. `Name` is the caption (at most 60), `Value` a non-empty string (at most 4000), `Type` is `SaveFieldKind.Text` (default), `Secret` (masked in the app) or `Multiline`. `Key` names the field for a program (latin letters, digits, `. - _`), unique in the record |
+
+Fields of the known types, selected by `Key`:
+
+| Type | Keys | Conditions |
+| --- | --- | --- |
+| `login-password` | `site`, `login`, `password` | `password` is required. `site`, if given, must be your host or its subdomain (optionally with `http(s)://`, a port and a path); without it the app puts your host. A password for another site is refused: `foreign-site` |
+| `totp` | `secret`, `issuer`, `account`, `algorithm`, `digits`, `period` | `secret` is required, base32; `algorithm` SHA1 / SHA256 / SHA512, `digits` 6 to 8, `period` 1 to 3600 |
+| `text-note` | `text` | exactly this one field |
+| `links` | `items` | exactly this one field: lines `- [title](url)` or `- url`, every address `http(s)://` |
+
+Any other field of a `login-password` or a `totp` (another `Key` or no
+`Key`) is kept in the record as an extra field under your caption.
+
+The app refuses a packet as a whole if any record breaks these rules, so
+the library checks the packet by the same rules before it issues a sid:
+`InitAsync` throws `SavePacketException` (`Code`: `bad-packet`,
+`bad-version`, `foreign-site`; the message says which record and why,
+never a value), and `save/init` answers `500` with that code and writes
+the message to the log (category `Paymastech.SkLogin`). The check runs on
+the protocol's test vectors, the same ones the app's parser and the Node
+library run on. `SavePacket.Check(text, site)` and
+`SavePacket.Text(records, site)` are public for your own tests.
+
+The three implementations were also compared on a list of packets at the
+edges of the rules (`save_edge_packets.json`, see "Development"). They
+differ on a few of them: letters outside ASCII in a TOTP secret or
+algorithm, unusual whitespace around a number, a lone surrogate. On each
+of those this library is the one that refuses, so that it does not issue
+a sid for a packet the app would turn down.
+
+### What the page learns
+
+`GET save/status` answers the session that opened the request:
+`new`, `challenged` (the app scanned), `waiting` (with `code` and
+`sender`: show the code and ask), `approved`, `delivered` (the records are
+in the app, the person is looking at them), `saved` (with `saved`: how
+many records of the packet are in the vault now, those that were already
+there included), `cancelled` (declined in the app), `declined` (on the
+page), `expired`. The records are wiped from the store the moment they
+are handed over or the request ends; they are never logged.
+
+The app reports `saved` once, without waiting for an answer. If that
+report is lost, the page stays in `delivered` until the time runs out and
+the widget says that the outcome is unknown. Do not tie anything
+irreversible to `saved`.
+
 ## How the app finds your server
 
 The QR (and the `sk://` link) carries the request together with who you
 are: `https://secretkeeper.net/auth?v=1&sid=…&site=<site>&address=<sk1…>`
-(`…/request?…&kind=<kind>` for a data request). The app shows `<site>` to
-the user, encrypts its envelopes to `<address>` and posts them to
-`https://<site>/sk/login` and `https://<site>/sk/request`: the endpoints
-are derived from the site by convention (protocol § 4.5-4.6), there is no
+(`…/request?…&kind=<kind>` for a data request, `…/save?…` for saving to
+the vault). The app shows `<site>` to the user, encrypts its envelopes to
+`<address>` and posts them to `https://<site>/sk/login`,
+`https://<site>/sk/request` and `https://<site>/sk/save`: the endpoints
+are derived from the site by convention (protocol § 4.5-4.8), there is no
 registry and no release of the app per service. The address in the QR is
 treated like the address in a contact's QR: it only says whom to encrypt
 to, and the two-step challenge proves that the server holds the matching key.
@@ -225,8 +375,8 @@ So a service needs three things:
    public host of your site in the form the app accepts: lowercase ASCII,
    at least one dot, no scheme or port; IDN hosts in punycode. `localhost`
    and IP literals are not sites. A path may follow the host, see below.
-3. `POST https://<site>/sk/login` (and `/sk/request` for data requests)
-   reachable from the internet over HTTPS (`MapSkLogin` maps them at the
+3. `POST https://<site>/sk/login` (and `/sk/request` for data requests,
+   `/sk/save` for saving to the vault) reachable from the internet over HTTPS (`MapSkLogin` maps them at the
    root of the application, whatever prefix you choose for the browser
    routes). The app checks nothing else: `GET target` is a public
    description for people and tooling.
@@ -242,9 +392,10 @@ o.Target = new SkLoginTarget { Site = "example.com/my_application" };
 ```
 
 The QR then carries `site=example.com/my_application`, and the app posts to
-`https://example.com/my_application/sk/login` and
-`https://example.com/my_application/sk/request`. Nothing else changes:
-`MapSkLogin` maps `/sk/login` and `/sk/request` at the root of the
+`https://example.com/my_application/sk/login`,
+`https://example.com/my_application/sk/request` and
+`https://example.com/my_application/sk/save`. Nothing else changes:
+`MapSkLogin` maps `/sk/login`, `/sk/request` and `/sk/save` at the root of the
 application, and under a path base those routes already answer below the
 path. The `/sk/` segment itself is fixed by the protocol.
 
@@ -288,17 +439,23 @@ except `GET target` carries `Cache-Control: no-store`.
 | --- | --- | --- | --- |
 | `POST /sk/login` | app | `text/plain`, envelope | challenge envelope as `text/plain` (for `sk-login`), `{ sent: true }` (for `sk-login-code`), `204` (for `sk-login-cancel`) or `4xx { error, message }` |
 | `POST <prefix>/login` | older app builds | same | same; alias of `/sk/login` for an embedded id listed in `LegacyTargets` |
-| `POST <prefix>/init` | browser | empty | `{ sid, payloadUrl, schemeUrl, expiresAt, ttlMs, qrSvg? }` |
-| `GET <prefix>/status?sid=` | browser | | `{ state, reason?, ...extra }`, `state`: `new`, `challenged`, `authenticated`, `denied`, `cancelled`, `expired` |
+| `POST <prefix>/init` | browser | empty | `{ sid, payloadUrl, schemeUrl, expiresAt, ttlMs, expiresInMs, qrSvg? }` |
+| `GET <prefix>/status?sid=` | browser | | `{ state, reason?, expiresInMs?, ...extra }`, `state`: `new`, `challenged`, `authenticated`, `denied`, `cancelled`, `expired`; `expiresInMs` for `new` and `challenged` is the time left by the server clock (the widget's countdown follows it) |
 | `POST <prefix>/code` | browser | `{ sid, code }` | `{ ok: true, ...extra }`, `403 { denied, reason, message }` or `4xx { error, message }` |
 | `GET <prefix>/target` | people | | `{ id, site?, v, url, requestUrl?, serverAddress, checkDigits }`; for a site `url` and `requestUrl` are `https://<site>/sk/…` |
 | `POST /sk/request` | app | `text/plain`, envelope | challenge envelope as `text/plain` (for `sk-data-request`), `204` (for `sk-data` and `sk-data-cancel`) or `4xx { error, message }` |
 | `POST <prefix>/request/init` | page with a session | `{ kind, fields? }` | `{ sid, kind, fields, payloadUrl, schemeUrl, expiresAt, ttlMs, expiresInMs, qrSvg? }` |
 | `GET <prefix>/request/status?sid=` | page with a session | | `{ state, expiresInMs? }`, `state`: `new`, `challenged`, `cancelled`, `expired`; once `{ state: "filled", values, sender, filledAt, masked? }` (`masked: true` when the app sent the values masked, see "Test mode") |
+| `POST /sk/save` (draft) | app | `text/plain`, envelope | challenge envelope as `text/plain` (for `sk-save-request`); for `sk-save-claim` the packet envelope as `text/plain`, or `202` with an empty body while the page has not confirmed (the app repeats the claim); `204` (for `sk-save-done` and `sk-save-cancel`) or `4xx { error, message }` |
+| `POST <prefix>/save/init` (draft) | page with a session | any JSON object, passed to `Save.Offer` | `{ sid, count, bound, payloadUrl, schemeUrl, expiresAt, ttlMs, expiresInMs, qrSvg? }`, `404 { error: "nothing-to-save" }`, `500 { error: "bad-packet" \| "bad-version" \| "foreign-site" }` when your records break the format (the reason is in the log of the service) |
+| `GET <prefix>/save/status?sid=` (draft) | page with a session | | `{ state, expiresInMs }` for `new`, `challenged`, `approved`; `{ state: "waiting", code, sender, expiresInMs }`; `{ state: "delivered", sender }`; `{ state: "saved", sender, saved }`; `{ state }` for `cancelled`, `declined`, `expired` |
+| `POST <prefix>/save/approve`, `POST <prefix>/save/decline` (draft) | page with a session | `{ sid }` | `204`, `404 { error: "sid-expired" }` (unknown, expired or another session's request), `409 { error: "in-progress" }` (nothing to confirm or decline in this state) |
 
 The three data request routes answer `404 { error: "not-configured" }`
 until `DataRequest` is set; the two page routes answer
-`401 { error: "unauthorized" }` when `Owner` returns null.
+`401 { error: "unauthorized" }` when `Owner` returns null. The save routes
+do the same with `Save` and its `Owner`; `save/init` also answers
+`not-configured` when `Save.Offer` is not set.
 
 | `error` code | Status | When |
 | --- | --- | --- |
@@ -307,7 +464,8 @@ until `DataRequest` is set; the two page routes answer
 | `in-progress` | 409 | a request from another address is already in progress for this sid, or a code/cancel arrived without a request |
 | `sid-expired` | 404 | sid not found or expired (2 minutes by default) |
 | `code-invalid` | 400 / 410 | the code did not match; after 5 attempts the request is closed (410) |
-| `access-denied` | 403 | `Access` returned `Denied`; `reason` carries its reason |
+| `access-denied` | 403 | `Access` returned `Denied`; `reason` carries its reason. Saving (draft): the request is bound to another Secret Keeper profile |
+| `declined` | 403 | saving (draft): the person pressed "Decline" on the page; the waiting app gets this refusal |
 | `kind-mismatch` | 400 | data request: the app sent another kind than the page asked for, or values that are not a record of strings |
 | `bad-kind`, `bad-fields` | 400 | `request/init`: `kind` is not a record type, or `fields` is not a list of keys of its dictionary |
 
@@ -324,7 +482,8 @@ calls for that sid answer `expired`.
 | `Target.Id` | one of `Site`/`Id` | embedded target id for apps built into Secret Keeper; the QR carries `target=<id>` |
 | `Target.LegacyTargets` | | other `meta.data.target` values to accept, e.g. the embedded id a site had before `Site` |
 | `Target.PublicUrl` | from `Host` and `X-Forwarded-Proto` | origin of the `url` in `GET target` for a service with `Id`; a `Site` gives its URLs itself |
-| `Access(address)` | required | `AccessDecision<T>.Granted(user)` or `.Denied(reason, message?)` |
+| `Access(address)` | one of `Access`/`AccessByRequest` | `AccessDecision<T>.Granted(user)` or `.Denied(reason, message?)` |
+| `AccessByRequest(address, AccessRequest)` | one of `Access`/`AccessByRequest` | the same decision with the request at hand: `Sid` ties it to the page's request (a second-factor step started for a known session), `Ctx` is the browser context from `init` |
 | `OnAuthenticated(user, HttpContext)` | | session, cookie, token; the return value goes into the JSON for the browser |
 | `Store` | `MemoryPendingStore<T>` | request store; a shared one is required on several replicas, see "Running in a cluster" |
 | `OnState(LoginStateEvent)` | | a request changed its state (`Sid`, `State`): signal the page over your own channel instead of polling, see "Events instead of polling" |
@@ -344,10 +503,18 @@ calls for that sid answer `expired`.
 | `DataRequest.Ttl` | `Ttl` | data request lifetime |
 | `DataRequest.TestMode` | `false` | a staging environment: the QR asks the app for masked values, see "Test mode" |
 | `DataRequest.MaxBodyBytes` | 64 KiB | envelope body limit of `/sk/request` |
+| `Save` (draft) | off | saving to the vault; the fields below, see "Saving to the vault (draft)" |
+| `Save.Owner(HttpContext)` | required | key of the page session a request belongs to, null without a session |
+| `Save.Offer(HttpContext, payload)` | none | what to hand over on `save/init`: `SaveOffer(Records, Address?, Items?)` or null for `nothing-to-save`; `payload` is the JSON object the page posted |
+| `Save.Store` | `MemorySaveStore` | save request store, see "Running in a cluster" |
+| `Save.OnState(SaveStateEvent)` | | a save request changed its state (`Sid`, `State`, `Owner`); no records and no code in the event |
+| `Save.Ttl` | `Ttl` | save request lifetime; every step of the exchange restarts it |
+| `Save.MaxBodyBytes` | 16 KiB | envelope body limit of `/sk/save` |
 
 `SkLoginService<TUser>` is registered in DI: through it you can call
-`Core.InitAsync / PollAsync / SubmitCodeAsync` (and `Request.InitAsync /
-PollAsync` for data requests) from your own controllers if the standard
+`Core.InitAsync / PollAsync / SubmitCodeAsync` (`Request.InitAsync /
+PollAsync` for data requests, `InitSaveAsync / PollSaveAsync /
+ApproveSaveAsync / DeclineSaveAsync` for saving) from your own controllers if the standard
 endpoints do not fit (for example, to finish the sign-in inside your own
 SSO pipeline).
 
@@ -355,7 +522,7 @@ SSO pipeline).
 
 A request lives for 2 minutes and spans several HTTP calls from two
 different clients: the browser (`init`, `status`) and the phone (the
-envelopes to `/sk/login` and `/sk/request`). The phone comes from its own
+envelopes to `/sk/login`, `/sk/request` and `/sk/save`). The phone comes from its own
 network and knows nothing about the browser's connection, so no balancer
 rule (sticky sessions, IP hash, a cookie) can bring both to one process.
 With more than one replica the requests must live in a store all replicas
@@ -385,6 +552,7 @@ builder.Services.AddSkLogin<User>(o =>
         Owner = owner,
         Store = new RedisDataRequestStore(redis.GetDatabase(), identity),
     };
+    // o.Save (a draft): Store = new RedisSaveStore(redis.GetDatabase(), identity)
 });
 ```
 
@@ -394,7 +562,8 @@ What this gives and what it asks for:
   revision it was read with (one Lua script). Two replicas that handle
   calls for the same sid at the same moment cannot both win: the limit of
   5 code attempts holds, a second phone is refused, the session and the
-  vault record are handed to the page exactly once.
+  vault record are handed to the page exactly once, and the records of a
+  save go to the app exactly once.
 - **Redis does not see the data.** Between the app's envelope and the
   page's poll a data request holds what the user sent: a card number, a
   password. The entry is encrypted with a key derived from the server seed
@@ -423,7 +592,7 @@ public interface ISidStore<TEntry> where TEntry : class, ISidEntry   // ISidEntr
 ```
 
 `IPendingStore<TUser>` is `ISidStore<Pending<TUser>>`, `IDataRequestStore`
-is `ISidStore<DataPending>`. With `expectedRev` a write or a delete goes
+is `ISidStore<DataPending>`, `ISaveStore` is `ISidStore<SavePending>`. With `expectedRev` a write or a delete goes
 through only if the stored entry has exactly that `Rev`; otherwise nothing
 changes and the answer is `false`. The comparison and the write must be one
 atomic step of the store: `UPDATE … WHERE sid = @sid AND rev = @rev` and
@@ -569,9 +738,9 @@ to keep too:
 ## Development
 
 ```bash
-dotnet test                                   # 108 tests: app vectors, protocol, stores, HTTP (10 of them need REDIS_URL)
+dotnet test                                   # 316 tests: app vectors, protocol, stores, HTTP (12 of them need REDIS_URL)
 dotnet run --project examples/AspNetCoreDemo  # http://localhost:5000, random mnemonic
-DEMO_FAKE_PHONE=1 dotnet run --project examples/AspNetCoreDemo   # plus POST /demo/phone?sid=… and /demo/phone/data?sid=…
+DEMO_FAKE_PHONE=1 dotnet run --project examples/AspNetCoreDemo   # plus POST /demo/phone?sid=…, /demo/phone/data?sid=… and /demo/phone/save?sid=…
 SK_SITE=example.com/my_application SK_PATH_BASE=/my_application dotnet run --project examples/AspNetCoreDemo   # below the root of the host
 SK_TEST_MODE=1 dotnet run --project examples/AspNetCoreDemo   # data requests in the test mode: masked values
 node tools/cross-check/phone.mjs http://localhost:5000 [/my_application]   # the Node core as the app against the running demo
@@ -580,17 +749,31 @@ REDIS_URL=redis://127.0.0.1:6379 SK_SERVER_MNEMONIC="…" ASPNETCORE_URLS=http:/
 REDIS_URL=redis://127.0.0.1:6379 SK_SERVER_MNEMONIC="…" ASPNETCORE_URLS=http://127.0.0.1:5001 dotnet run --project examples/AspNetCoreDemo
 node tools/cross-check/phone.mjs http://127.0.0.1:5000 "" http://127.0.0.1:5001
 REDIS_URL=redis://127.0.0.1:6379 dotnet test  # the same tests plus the Redis stores against a live Redis (skipped without it)
+node tools/cross-check/packets.mjs            # the save packets of the fixtures through checkSavePacket of the Node core
+scripts/sync_fixtures.sh [path to secret_keeper]   # refresh the fixtures from the app's repository
 dotnet pack -c Release -o ./artifacts
 ```
 
 Test vectors: `tests/Paymastech.SkLogin.Tests/Fixtures/test_vectors.json`
 (generator `secret_keeper/tools/test_vectors`) and `app_fixtures.json`
-(envelopes recorded by the app itself). Compatibility with the Node core
-is checked with a live run, `tools/cross-check/phone.mjs`: a "phone" built
-on `@paymastech/sk-login-core` completes a sign-in and a card request
-against the running demo, at the root of the host and below it, on one
-replica and across two, and checks that the page is signalled (needs a
-built checkout of the Node repository next to this one, or `SK_LOGIN_CORE`).
+(envelopes recorded by the app itself), both with a `save` section:
+packets the app accepts and refuses, and the envelopes of a whole save
+exchange. `scripts/sync_fixtures.sh` copies the parts the tests use from a
+checkout of the app's repository and writes the commit they come from to
+`SYNCED_FROM`; run it when the protocol changes. `save_edge_packets.json`
+is this repository's own list of packets at the edges of the rules
+(`tools/cross-check/make_edge_packets.py` writes it): each one was run
+through this library, the Node core and the app's parser, and the file
+records where the three differ.
+
+Compatibility with the Node core is checked with a live run,
+`tools/cross-check/phone.mjs`: a "phone" built on
+`@paymastech/sk-login-core` completes a sign-in, a card request and both
+branches of saving to the vault against the running demo (it checks the
+packet it receives with the Node core's own `checkSavePacket`), at the
+root of the host and below it, on one replica and across two, and checks
+that the page is signalled (needs a built checkout of the Node repository
+next to this one, or `SK_LOGIN_CORE`).
 
 ## License
 

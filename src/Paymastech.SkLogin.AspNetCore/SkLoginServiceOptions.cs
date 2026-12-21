@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Paymastech.SkLogin.Crypto;
 
@@ -13,9 +14,9 @@ namespace Paymastech.SkLogin.AspNetCore;
 public delegate ValueTask<object?> OnAuthenticated<TUser>(TUser user, HttpContext http);
 
 /// <summary>
-/// Which page session a data request belongs to: a key of that session (for example
+/// Which page session a data request or a save request belongs to: a key of that session (for example
 /// <see cref="SkDataRequest.OwnerKey"/> over the session cookie). Only this owner receives the values on
-/// request/status. null means no session: the routes answer 401.
+/// request/status, and only it sees and confirms a save request. null means no session: the routes answer 401.
 /// </summary>
 public delegate ValueTask<string?> DataRequestOwner(HttpContext http);
 
@@ -52,6 +53,43 @@ public sealed class SkDataRequestServiceOptions
     public int MaxBodyBytes { get; set; } = 64 * 1024;
 }
 
+/// <summary>What a page hands to the person: the answer of <see cref="SkSaveServiceOptions.Offer"/>.</summary>
+/// <param name="Records">The records for the vault.</param>
+/// <param name="Address">The Secret Keeper address the person signed in with: only this profile gets the
+/// records, and it gets them without a confirmation on the page. Without it the page shows a code with
+/// "Hand over" and "Decline".</param>
+/// <param name="Items">Lines about the request for the app's screen, before the browser context.</param>
+public sealed record SaveOffer(IReadOnlyList<SaveRecord> Records, string? Address = null, IReadOnlyList<ContextItem>? Items = null);
+
+/// <summary>
+/// What to hand over, for save/init: the records come from your own data for this session,
+/// <paramref name="payload"/> (the JSON object the page posted; an undefined element when it posted none) only
+/// says which of them the person asked for. null means there is nothing to hand over: 404 nothing-to-save.
+/// </summary>
+public delegate ValueTask<SaveOffer?> SaveOfferFor(HttpContext http, JsonElement payload);
+
+/// <summary>Saving to the vault (protocol § 4.8, a draft). Without this option the save routes answer
+/// 404 not-configured.</summary>
+public sealed class SkSaveServiceOptions
+{
+    public required DataRequestOwner Owner { get; set; }
+    /// <summary>What to hand over, called on save/init. A service that starts the request from its own
+    /// controller calls <see cref="SkLoginService{TUser}.InitSaveAsync"/> and does not need it: save/init
+    /// then answers 404 not-configured.</summary>
+    public SaveOfferFor? Offer { get; set; }
+    /// <summary>Request store; in-process memory by default (single replica). Several replicas need a shared
+    /// one: RedisSaveStore of Paymastech.SkLogin.Redis. The records live in it until the app takes them.</summary>
+    public ISaveStore? Store { get; set; }
+    /// <summary>A save request moved to a new state: the moment to signal the page over your own channel. The
+    /// event has the sid, the state and the owner key, never the records or the code. Called after the change
+    /// is stored; an exception is ignored.</summary>
+    public Func<SaveStateEvent, Task>? OnState { get; set; }
+    /// <summary>Request lifetime; the sign-in <see cref="SkLoginServiceOptions{TUser}.Ttl"/> by default.</summary>
+    public TimeSpan? Ttl { get; set; }
+    /// <summary>Body limit of POST /sk/save; the app's envelopes carry no data.</summary>
+    public int MaxBodyBytes { get; set; } = 16 * 1024;
+}
+
 /// <summary>Who the service is to the app. Exactly one of <see cref="Site"/> and <see cref="Id"/>.</summary>
 public sealed class SkLoginTarget
 {
@@ -80,8 +118,12 @@ public sealed class SkLoginServiceOptions<TUser>
     public string? Mnemonic { get; set; }
     public IdentityKeys? Identity { get; set; }
     public SkLoginTarget? Target { get; set; }
-    /// <summary>Who gets in. Called once per sign-in, after the code has been verified.</summary>
+    /// <summary>Who gets in, by the address alone. Called once per sign-in, after the code has been verified.
+    /// Exactly one of Access and AccessByRequest.</summary>
     public AccessDecider<TUser>? Access { get; set; }
+    /// <summary>Who gets in, by the address and the request it proved (its sid and the browser that opened it):
+    /// for a service that ties the sign-in to an account it already knows. Exactly one of Access and AccessByRequest.</summary>
+    public RequestAccessDecider<TUser>? AccessByRequest { get; set; }
     public OnAuthenticated<TUser>? OnAuthenticated { get; set; }
     /// <summary>Request store; in-process memory by default (single replica). Several replicas need a shared
     /// one: RedisPendingStore of Paymastech.SkLogin.Redis.</summary>
@@ -109,13 +151,16 @@ public sealed class SkLoginServiceOptions<TUser>
     /// <summary>Data requests (protocol § 4.6): POST /sk/request for the app, request/init and request/status
     /// for the page. Off (the routes answer 404) until set.</summary>
     public SkDataRequestServiceOptions? DataRequest { get; set; }
+    /// <summary>Saving to the vault (protocol § 4.8, a draft): POST /sk/save for the app, save/init,
+    /// save/status, save/approve and save/decline for the page. Off (the routes answer 404) until set.</summary>
+    public SkSaveServiceOptions? Save { get; set; }
 
     internal SkLoginOptions<TUser> ToCore()
     {
         var identity = Identity
             ?? (Mnemonic is not null ? Crypto.Identity.FromMnemonic(Mnemonic) : throw new InvalidOperationException("SkLogin: set Mnemonic or Identity"));
         if (Target is null) throw new InvalidOperationException("SkLogin: Target is required");
-        if (Access is null) throw new InvalidOperationException("SkLogin: Access is required");
+        if ((Access is null) == (AccessByRequest is null)) throw new InvalidOperationException("SkLogin: set exactly one of Access and AccessByRequest");
         return new SkLoginOptions<TUser>
         {
             Identity = identity,
@@ -123,6 +168,7 @@ public sealed class SkLoginServiceOptions<TUser>
             Target = Target.Id,
             LegacyTargets = Target.LegacyTargets,
             Access = Access,
+            AccessByRequest = AccessByRequest,
             Store = Store,
             OnState = OnState,
             Ttl = Ttl,
@@ -146,6 +192,25 @@ public sealed class SkLoginServiceOptions<TUser>
             OnState = DataRequest.OnState,
             Ttl = DataRequest.Ttl ?? Ttl,
             TestMode = DataRequest.TestMode,
+            Describe = Describe,
+            Geo = Geo,
+            Messages = Messages,
+        });
+    }
+
+    /// <summary>The save core over the same identity and service as sign-in; null without <see cref="Save"/>.</summary>
+    internal SkSave? ToSave(IdentityKeys identity)
+    {
+        if (Save is null) return null;
+        return new SkSave(new SkSaveOptions
+        {
+            Identity = identity,
+            Site = Target!.Site,
+            Target = Target.Id,
+            LegacyTargets = Target.LegacyTargets,
+            Store = Save.Store,
+            OnState = Save.OnState,
+            Ttl = Save.Ttl ?? Ttl,
             Describe = Describe,
             Geo = Geo,
             Messages = Messages,

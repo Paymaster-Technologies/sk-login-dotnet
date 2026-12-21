@@ -94,6 +94,13 @@ public class RedisTests
         Store = new RedisDataRequestStore(LiveRedis.Connect().GetDatabase(), _server, LiveRedis.Prefix),
     });
 
+    private SkSave SaveReplica() => new(new SkSaveOptions
+    {
+        Identity = _server,
+        Site = Target,
+        Store = new RedisSaveStore(LiveRedis.Connect().GetDatabase(), _server, LiveRedis.Prefix),
+    });
+
     [SkippableFact]
     public async Task SignsInWithThePageOnOneReplicaAndThePhoneOnTheOther()
     {
@@ -137,6 +144,57 @@ public class RedisTests
         var (polls, _) = await Together.Run(3, i => (i % 2 == 0 ? b : a).PollAsync(init.Sid, owner));
         Assert.Equal(values, Assert.Single(polls, poll => poll.State == "filled").Values);
         Assert.False(await LiveRedis.Database.KeyExistsAsync(key));
+    }
+
+    [SkippableFact]
+    public async Task HandsTheRecordsToTheAppOnceWhicheverReplicaItsClaimsReach()
+    {
+        var (a, b) = (SaveReplica(), SaveReplica());
+        var app = new FakeSaveApp(_server.Address);
+        var owner = SkDataRequest.OwnerKey("session-token");
+        var card = new SaveRecord { Type = "demo.example:gift-card", TypeName = "Gift card", Fields = new[] { new SaveField { Key = "code", Name = "Code", Value = "7QX9-2MLD" } } };
+        var init = await a.InitAsync(new[] { card }, owner, new RequestContext("1.2.3.4", "UA", "macOS"), items: new[] { new ContextItem("Order", "#17") });
+        // The records wait for the app in Redis: sealed, with the lifetime the core gave.
+        var key = LiveRedis.Prefix + init.Sid;
+        Assert.DoesNotContain("7QX9", Clear(await LiveRedis.Database.HashGetAsync(key, "data")));
+        Assert.DoesNotContain("gift-card", Clear(await LiveRedis.Database.HashGetAsync(key, "data")));
+        Assert.InRange((await LiveRedis.Database.KeyTimeToLiveAsync(key))!.Value.TotalMilliseconds, 200_000, 240_000);
+
+        // The phone reaches the other replica; the page is asked on either.
+        var first = Assert.IsType<SaveReply.Challenge>(await b.HandleEnvelopeAsync(app.Request(init.Sid)));
+        var code = app.Open(first.Armored, "sk-save-challenge", init.Sid).Text.Trim();
+        Assert.IsType<SaveReply.Waiting>(await a.HandleEnvelopeAsync(app.Claim(init.Sid, code)));
+        Assert.Equal(new SavePoll("waiting", Code: code, Sender: app.Keys.Address), await b.PollAsync(init.Sid, owner) with { ExpiresInMs = null });
+        await b.ApproveAsync(init.Sid, owner);
+
+        // The app repeats its claim and the repeats land on both replicas at once: one packet.
+        var (done, refused) = await Together.Run(6, i => (i % 2 == 0 ? a : b).HandleEnvelopeAsync(app.Claim(init.Sid, code)));
+        var packet = Assert.IsType<SaveReply.Packet>(Assert.Single(done));
+        Assert.Contains("7QX9", app.Open(packet.Armored, "sk-save", init.Sid).Text);
+        Assert.Equal(Enumerable.Repeat(409, 5), refused);
+        // Handed over: the store no longer holds the records.
+        var left = (await new RedisSaveStore(LiveRedis.Database, _server, LiveRedis.Prefix).GetAsync(init.Sid))!;
+        Assert.Equal((SaveState.Delivered, null, null), (left.State, left.Packet, left.Code));
+
+        Assert.Equal(new SaveReply.Saved(app.Keys.Address, 1), await b.HandleEnvelopeAsync(app.Done(init.Sid, 1)));
+        Assert.Equal(new SavePoll("saved", Sender: app.Keys.Address, Saved: 1), await a.PollAsync(init.Sid, owner));
+    }
+
+    [SkippableFact]
+    public async Task DeclineOnOneReplicaRefusesTheAppOnTheOther()
+    {
+        var (a, b) = (SaveReplica(), SaveReplica());
+        var app = new FakeSaveApp(_server.Address);
+        var owner = SkDataRequest.OwnerKey("session-token");
+        var note = new SaveRecord { Type = "text-note", TypeName = "Note", Fields = new[] { new SaveField { Key = "text", Name = "Text", Value = "recovery codes" } } };
+        var init = await a.InitAsync(new[] { note }, owner);
+        var first = Assert.IsType<SaveReply.Challenge>(await b.HandleEnvelopeAsync(app.Request(init.Sid)));
+        var code = app.Open(first.Armored, "sk-save-challenge", init.Sid).Text.Trim();
+        Assert.IsType<SaveReply.Waiting>(await b.HandleEnvelopeAsync(app.Claim(init.Sid, code)));
+        await a.DeclineAsync(init.Sid, owner);
+        var refusal = await Assert.ThrowsAsync<LoginException>(() => b.HandleEnvelopeAsync(app.Claim(init.Sid, code)));
+        Assert.Equal((403, RefusalCode.Declined), (refusal.Status, refusal.Code));
+        Assert.Null((await new RedisSaveStore(LiveRedis.Database, _server, LiveRedis.Prefix).GetAsync(init.Sid))!.Packet);
     }
 }
 

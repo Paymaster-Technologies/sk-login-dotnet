@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Paymastech.SkLogin.AspNetCore;
 
@@ -44,13 +45,15 @@ public static class SkLoginEndpointRouteBuilderExtensions
     };
 
     /// <summary>
-    /// The Secret Keeper routes. For the app: POST /sk/login and POST /sk/request (text/plain envelopes; the
-    /// app builds these URLs from the site in the QR, so they are mapped at the root of the application
-    /// regardless of <paramref name="prefix"/>; an application below the root of its host, with a path
-    /// in SkLoginTarget.Site, gets them under that path from its path base). For the browser, under
-    /// <paramref name="prefix"/>: POST init, GET status?sid=, POST code {sid, code}, GET target, and for data
+    /// The Secret Keeper routes. For the app: POST /sk/login, POST /sk/request and POST /sk/save (text/plain
+    /// envelopes; the app builds these URLs from the site in the QR, so they are mapped at the root of the
+    /// application regardless of <paramref name="prefix"/>; an application below the root of its host, with a
+    /// path in SkLoginTarget.Site, gets them under that path from its path base). For the browser, under
+    /// <paramref name="prefix"/>: POST init, GET status?sid=, POST code {sid, code}, GET target; for data
     /// requests POST request/init {kind, fields?} and GET request/status?sid= (404 not-configured without
-    /// the DataRequest option); POST login there is an alias of /sk/login for older app builds that know
+    /// the DataRequest option); for saving to the vault POST save/init {…} (the object goes to Save.Offer),
+    /// GET save/status?sid=, POST save/approve {sid} and POST save/decline {sid} (404 not-configured without
+    /// the Save option); POST login there is an alias of /sk/login for older app builds that know
     /// the service by an embedded id (see SkLoginTarget.LegacyTargets). Every response but GET target is no-store.
     /// The returned group holds the prefixed routes only.
     /// </summary>
@@ -102,6 +105,48 @@ public static class SkLoginEndpointRouteBuilderExtensions
             return Results.Json(body, Json);
         }).AddEndpointFilter(NoStore);
 
+        endpoints.MapPost(SkLogin.SavePath, SaveAsync<TUser>).AddEndpointFilter(NoStore);
+
+        group.MapPost("/save/init", async (HttpContext http, SkLoginService<TUser> sk, CancellationToken ct) =>
+        {
+            if (sk.Options.Save?.Offer is not { } offerFor) return SaveNotConfigured();
+            var owner = await sk.Options.Save.Owner(http);
+            if (owner is null) return Unauthorized();
+            var offer = await offerFor(http, await ReadJsonObjectAsync(http.Request, sk.Options.MaxBodyBytes, ct));
+            if (offer is null) return Error(404, "nothing-to-save", "there is nothing to hand over");
+            try
+            {
+                return Results.Json(await sk.InitSaveAsync(http, offer.Records, owner, offer.Address, offer.Items, ct), Json);
+            }
+            catch (SavePacketException e)
+            {
+                // The service's own records do not fit the format: its developer reads the log. The message
+                // names the place and the rule, never a value.
+                http.RequestServices.GetService<ILoggerFactory>()?.CreateLogger("Paymastech.SkLogin").LogError("{Message}", e.Message);
+                return Error(500, e.Code, "the records do not fit the save format, see the log of the service");
+            }
+        }).AddEndpointFilter(NoStore);
+
+        group.MapGet("/save/status", async (HttpContext http, SkLoginService<TUser> sk, string? sid, CancellationToken ct) =>
+        {
+            if (sk.Options.Save is null) return SaveNotConfigured();
+            var owner = await sk.Options.Save.Owner(http);
+            if (owner is null) return Unauthorized();
+            var poll = await sk.PollSaveAsync(sid ?? string.Empty, owner, ct);
+            var body = new Dictionary<string, object?> { ["state"] = poll.State };
+            if (poll.ExpiresInMs is not null) body["expiresInMs"] = poll.ExpiresInMs;
+            if (poll.Code is not null) body["code"] = poll.Code;
+            if (poll.Sender is not null) body["sender"] = poll.Sender;
+            if (poll.Saved is not null) body["saved"] = poll.Saved;
+            return Results.Json(body, Json);
+        }).AddEndpointFilter(NoStore);
+
+        group.MapPost("/save/approve", (HttpContext http, SkLoginService<TUser> sk, CancellationToken ct) =>
+            SaveAnswerAsync(http, sk, (sid, owner) => sk.ApproveSaveAsync(sid, owner, ct), ct)).AddEndpointFilter(NoStore);
+
+        group.MapPost("/save/decline", (HttpContext http, SkLoginService<TUser> sk, CancellationToken ct) =>
+            SaveAnswerAsync(http, sk, (sid, owner) => sk.DeclineSaveAsync(sid, owner, ct), ct)).AddEndpointFilter(NoStore);
+
         group.MapPost("/init", async (HttpContext http, SkLoginService<TUser> sk, CancellationToken ct) =>
             Results.Json(await sk.InitAsync(http, ct), Json)).AddEndpointFilter(NoStore);
 
@@ -111,6 +156,7 @@ public static class SkLoginEndpointRouteBuilderExtensions
             var result = await sk.PollAsync(sid, ct);
             var body = new Dictionary<string, object?> { ["state"] = result.State };
             if (result.Reason is not null) body["reason"] = result.Reason;
+            if (result.ExpiresInMs is not null) body["expiresInMs"] = result.ExpiresInMs;
             if (result.State == "authenticated" && sk.Options.OnAuthenticated is not null)
                 Merge(body, await sk.Options.OnAuthenticated(result.User!, http));
             return Results.Json(body, Json);
@@ -200,7 +246,52 @@ public static class SkLoginEndpointRouteBuilderExtensions
         }
     }
 
+    /// <summary>A save envelope from the app: the challenge and the packet as text/plain; 202 with no body while
+    /// the page has not confirmed (the app repeats the claim); 204 for the outcome (done, cancel).</summary>
+    private static async Task<IResult> SaveAsync<TUser>(HttpContext http, SkLoginService<TUser> sk, CancellationToken ct)
+    {
+        if (sk.Options.Save is null) return SaveNotConfigured();
+        var body = await ReadBodyAsync(http.Request, sk.Options.Save.MaxBodyBytes, ct);
+        if (body is null) return Error(413, "bad-envelope", "envelope is too large");
+        var lang = Messages.LangFromAcceptLanguage(http.Request.Headers.AcceptLanguage.ToString());
+        try
+        {
+            return await sk.HandleSaveEnvelopeAsync(body, lang, ct) switch
+            {
+                SaveReply.Challenge c => Results.Text(c.Armored, "text/plain", Encoding.UTF8),
+                SaveReply.Packet p => Results.Text(p.Armored, "text/plain", Encoding.UTF8),
+                SaveReply.Waiting => Results.StatusCode(202),
+                _ => Results.NoContent(),
+            };
+        }
+        catch (LoginException e)
+        {
+            return Error(e.Status, e.Code, e.Message);
+        }
+    }
+
+    /// <summary>The person's answer on the page, "Hand over" or "Decline": 204, or the refusal.</summary>
+    private static async Task<IResult> SaveAnswerAsync<TUser>(HttpContext http, SkLoginService<TUser> sk, Func<string, string, Task> answer, CancellationToken ct)
+    {
+        if (sk.Options.Save is null) return SaveNotConfigured();
+        var owner = await sk.Options.Save.Owner(http);
+        if (owner is null) return Unauthorized();
+        var sid = StringOf(await ReadJsonObjectAsync(http.Request, sk.Options.MaxBodyBytes, ct), "sid");
+        if (sid is null) return Error(400, "bad-json", "sid is required");
+        try
+        {
+            await answer(sid, owner);
+            return Results.NoContent();
+        }
+        catch (LoginException e)
+        {
+            return Error(e.Status, e.Code, e.Message);
+        }
+    }
+
     private static IResult NotConfigured() => Error(404, "not-configured", "data requests are not enabled on this service");
+
+    private static IResult SaveNotConfigured() => Error(404, "not-configured", "saving to the vault is not enabled on this service");
 
     private static IResult Unauthorized() => Error(401, "unauthorized", "no page session");
 

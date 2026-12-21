@@ -76,8 +76,8 @@
     {
       "note": "digits with U+0085 at the edge: not cut",
       "packet": "{\"v\": 1, \"records\": [{\"type\": \"totp\", \"typeName\": \"T\", \"fields\": [{\"key\": \"secret\", \"name\": \"secret\", \"value\": \"JBSWY3DPEHPK3PXP\"}, {\"key\": \"digits\", \"name\": \"digits\", \"value\": \"6\u0085\"}]}]}",
-      "error": "bad-packet",
-      "app": "accept"
+      "node": "bad-packet",
+      "net": "bad-packet"
     },
     {
       "note": "digits with U+00A0 at the edges: cut",
@@ -90,8 +90,8 @@
     {
       "note": "algorithm with U+0085 at the edge: not cut",
       "packet": "{\"v\": 1, \"records\": [{\"type\": \"totp\", \"typeName\": \"T\", \"fields\": [{\"key\": \"secret\", \"name\": \"secret\", \"value\": \"JBSWY3DPEHPK3PXP\"}, {\"key\": \"algorithm\", \"name\": \"algorithm\", \"value\": \"SHA1\u0085\"}]}]}",
-      "error": "bad-packet",
-      "app": "accept"
+      "node": "bad-packet",
+      "net": "bad-packet"
     },
     {
       "note": "algorithm of spaces only: the default",
@@ -152,28 +152,24 @@
     {
       "note": "secret with the dotless i",
       "packet": "{\"v\": 1, \"records\": [{\"type\": \"totp\", \"typeName\": \"T\", \"fields\": [{\"key\": \"secret\", \"name\": \"secret\", \"value\": \"JBSW\u0131Y3D\"}]}]}",
-      "error": "bad-packet",
-      "app": "accept",
-      "node": "accept"
+      "node": "bad-packet",
+      "net": "bad-packet"
     },
     {
       "note": "secret with the long s",
       "packet": "{\"v\": 1, \"records\": [{\"type\": \"totp\", \"typeName\": \"T\", \"fields\": [{\"key\": \"secret\", \"name\": \"secret\", \"value\": \"JB\u017fWY3DP\"}]}]}",
-      "error": "bad-packet",
-      "app": "accept",
-      "node": "accept"
+      "node": "bad-packet",
+      "net": "bad-packet"
     },
     {
       "note": "secret with the sharp s",
       "packet": "{\"v\": 1, \"records\": [{\"type\": \"totp\", \"typeName\": \"T\", \"fields\": [{\"key\": \"secret\", \"name\": \"secret\", \"value\": \"JB\u00dfWY3DP\"}]}]}",
-      "error": "bad-packet",
-      "node": "accept"
+      "error": "bad-packet"
     },
     {
       "note": "secret with a ligature",
       "packet": "{\"v\": 1, \"records\": [{\"type\": \"totp\", \"typeName\": \"T\", \"fields\": [{\"key\": \"secret\", \"name\": \"secret\", \"value\": \"JB\ufb01WY3DP\"}]}]}",
-      "error": "bad-packet",
-      "node": "accept"
+      "error": "bad-packet"
     },
     {
       "note": "algorithm in lower case with a hyphen",
@@ -182,9 +178,8 @@
     {
       "note": "algorithm with the long s",
       "packet": "{\"v\": 1, \"records\": [{\"type\": \"totp\", \"typeName\": \"T\", \"fields\": [{\"key\": \"secret\", \"name\": \"secret\", \"value\": \"JBSWY3DPEHPK3PXP\"}, {\"key\": \"algorithm\", \"name\": \"algorithm\", \"value\": \"\u017fha1\"}]}]}",
-      "error": "bad-packet",
-      "app": "accept",
-      "node": "accept"
+      "node": "bad-packet",
+      "net": "bad-packet"
     },
     {
       "note": "type of a fullwidth letter",
@@ -441,9 +436,7 @@
     {
       "note": "half of a surrogate pair written as an escape",
       "packet": "{\"v\":1,\"records\":[{\"type\":\"a\",\"typeName\":\"T\",\"fields\":[{\"name\":\"N\",\"value\":\"\\ud83d\"}]}]}",
-      "error": "bad-packet",
-      "app": "accept",
-      "node": "accept"
+      "net": "bad-packet"
     }
   ]
 }

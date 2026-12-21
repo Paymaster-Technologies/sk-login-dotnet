@@ -330,12 +330,13 @@ the protocol's test vectors, the same ones the app's parser and the Node
 library run on. `SavePacket.Check(text, site)` and
 `SavePacket.Text(records, site)` are public for your own tests.
 
-The three implementations were also compared on a list of packets at the
-edges of the rules (`save_edge_packets.json`, see "Development"). They
-differ on a few of them: letters outside ASCII in a TOTP secret or
-algorithm, unusual whitespace around a number, a lone surrogate. On each
-of those this library is the one that refuses, so that it does not issue
-a sid for a packet the app would turn down.
+The three implementations also run one list of packets at the edges of
+the rules (`save_edge_packets.json`, see "Development"). They differ on a
+few of them: a dotless i or a long s in a TOTP secret or algorithm,
+U+0085 around a number, a lone surrogate. On each of those the app
+accepts and this library refuses; no packet of the list is refused by the
+app and accepted here, so the library does not issue a sid for a packet
+the app would turn down.
 
 ### What the page learns
 
@@ -760,11 +761,12 @@ Test vectors: `tests/Paymastech.SkLogin.Tests/Fixtures/test_vectors.json`
 packets the app accepts and refuses, and the envelopes of a whole save
 exchange. `scripts/sync_fixtures.sh` copies the parts the tests use from a
 checkout of the app's repository and writes the commit they come from to
-`SYNCED_FROM`; run it when the protocol changes. `save_edge_packets.json`
-is this repository's own list of packets at the edges of the rules
-(`tools/cross-check/make_edge_packets.py` writes it): each one was run
-through this library, the Node core and the app's parser, and the file
-records where the three differ.
+`SYNCED_FROM`; run it when the protocol changes. The same script copies
+`save_edge_packets.json`, the app's list of packets at the edges of the
+rules, where Dart, JavaScript and .NET read one rule differently: `error`
+is the answer of the app, `net` the refusal of this library where it is
+stricter than the app, `node` the same for the Node library. The app, the
+Node library and this one run the same file in their tests.
 
 Compatibility with the Node core is checked with a live run,
 `tools/cross-check/phone.mjs`: a "phone" built on

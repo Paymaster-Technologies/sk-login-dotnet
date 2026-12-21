@@ -3,10 +3,11 @@
 // .NET tests run, and must answer what the fixtures say.
 //
 //   test_vectors.json        section save: the protocol vectors of the app;
-//   save_edge_packets.json   places where one rule reads differently in Dart,
-//                            JavaScript and .NET (make_edge_packets.py). The
+//   save_edge_packets.json   the app's list of places where one rule reads
+//                            differently in Dart, JavaScript and .NET. The
 //                            expected answer of Node is `node` where it is
-//                            set, otherwise the answer of this library.
+//                            set (the Node library is stricter than the
+//                            app), otherwise `error`, the answer of the app.
 //
 //   node tools/cross-check/packets.mjs
 //

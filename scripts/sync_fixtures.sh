@@ -12,7 +12,14 @@
 #   app_fixtures.json   recorded by the app's own code
 #                       (tools/test_vectors/generate_app_fixtures.dart): the
 #                       "app writes, server reads" direction of a sign-in and
-#                       of a save exchange.
+#                       of a save exchange;
+#   save_edge_packets.json   packets at the edges of the rules of § 4.8, where
+#                       one rule reads differently in Dart (the app),
+#                       JavaScript (the Node library) and .NET. `error` is the
+#                       answer of the app, `net` the refusal of this library
+#                       where it is stricter than the app, `node` the same for
+#                       the Node library. The app and the Node library run the
+#                       same file.
 #
 # Only the parts this library uses are kept (identity, envelopes, saving):
 # the rest of both files is about formats it does not implement. The vectors
@@ -25,8 +32,10 @@ sk="${1:-$here/../secret_keeper}"
 out="$here/tests/Paymastech.SkLogin.Tests/Fixtures"
 vectors="$sk/tools/test_vectors/test_vectors.json"
 app="$sk/extension/test/fixtures/app_fixtures.json"
+edge="$sk/tools/test_vectors/save_edge_packets.json"
 [ -f "$vectors" ] || { echo "no $vectors" >&2; exit 1; }
 [ -f "$app" ] || { echo "no $app" >&2; exit 1; }
+[ -f "$edge" ] || { echo "no $edge" >&2; exit 1; }
 node - "$vectors" "$app" "$out" <<'EOF'
 const fs = require('fs');
 const [vectorsPath, appPath, out] = process.argv.slice(2);
@@ -51,6 +60,7 @@ for (const [name, [path, keys]] of Object.entries(keep)) {
   fs.writeFileSync(`${out}/${name}`, JSON.stringify(kept, null, 2) + '\n');
 }
 EOF
+cp "$edge" "$out/save_edge_packets.json"
 rev="$(git -C "$sk" rev-parse --short HEAD)"
 printf 'secret_keeper %s\n' "$rev" > "$out/SYNCED_FROM"
 echo "synced from secret_keeper $rev"

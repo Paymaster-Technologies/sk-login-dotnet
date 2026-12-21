@@ -50,9 +50,10 @@ public class SaveTests
 {
     public const string Target = "demo.example";
 
-    // The protocol vectors of the app (secret_keeper: tools/test_vectors, section save), the list of places
-    // where the rules read differently on the three platforms (tools/cross-check/make_edge_packets.py) and
-    // the envelopes recorded by the app's own code; scripts/sync_fixtures.sh copies the first and the last.
+    // The protocol vectors of the app (secret_keeper: tools/test_vectors, section save), the app's list of
+    // packets where the rules read differently on the three platforms (save_edge_packets.json there: error is
+    // the answer of the app, net the refusal of this library where it is stricter) and the envelopes recorded
+    // by the app's own code; scripts/sync_fixtures.sh copies all three.
     private static readonly JsonElement Vectors = Load("test_vectors.json").GetProperty("save");
     private static readonly JsonElement Edge = Load("save_edge_packets.json");
     private static readonly JsonElement App = Load("app_fixtures.json").GetProperty("save");
@@ -165,7 +166,9 @@ public class SaveTests
         var from = list == "edge" ? Edge : Vectors;
         var vector = from.GetProperty("packets")[index];
         var answer = Answer(vector.GetProperty("packet").GetString()!, Text(vector, "site") ?? from.GetProperty("site").GetString()!);
-        Assert.True(Text(vector, "error") == answer, $"{note}: expected {Text(vector, "error") ?? "accept"}, got {answer ?? "accept"}");
+        // net of the edge list: this library refuses a packet the app accepts.
+        var expected = Text(vector, "net") ?? Text(vector, "error");
+        Assert.True(expected == answer, $"{note}: expected {expected ?? "accept"}, got {answer ?? "accept"}");
     }
 
     [Fact]
@@ -178,18 +181,17 @@ public class SaveTests
     }
 
     [Fact]
-    public void WhereTheAppOrTheNodeLibraryAnswersDifferentlyThisLibraryIsTheOneThatRefuses()
+    public void ThisLibraryIsStricterThanTheAppOnlyWhereTheAppAccepts()
     {
         // A packet the app would refuse must never get a sid; the other way round costs only a message to the
-        // developer of the service. The list says where the answers differ.
-        var differing = Edge.GetProperty("packets").EnumerateArray().Where(v => v.TryGetProperty("app", out _) || v.TryGetProperty("node", out _)).ToList();
-        Assert.NotEmpty(differing);
-        foreach (var vector in differing)
-        {
-            Assert.NotNull(Text(vector, "error"));
-            foreach (var other in new[] { "app", "node" })
-                if (Text(vector, other) is { } answer) Assert.True(answer == "accept" || answer == Text(vector, "error"), vector.GetProperty("note").GetString());
-        }
+        // developer of the service. The list says where a library is stricter than the app: net for this one,
+        // node for the Node library. Wherever the Node library refuses, this one refuses too.
+        var packets = Edge.GetProperty("packets").EnumerateArray().ToList();
+        var stricter = packets.Where(v => Text(v, "net") is not null).ToList();
+        Assert.NotEmpty(stricter);
+        foreach (var vector in stricter) Assert.True(Text(vector, "error") is null, vector.GetProperty("note").GetString());
+        foreach (var vector in packets.Where(v => Text(v, "node") is not null))
+            Assert.True(Text(vector, "net") == Text(vector, "node"), vector.GetProperty("note").GetString());
     }
 
     [Fact]

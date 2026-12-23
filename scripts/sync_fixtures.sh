@@ -8,11 +8,14 @@
 #                       packets the app accepts and refuses and the envelopes
 #                       of one exchange. The app runs the same packets through
 #                       its own parser, so the two checks cannot drift apart
-#                       unnoticed;
+#                       unnoticed; and the section `request` (a record of
+#                       the service's own type comes back, protocol § 4.6):
+#                       links, packets the server must accept and refuse;
 #   app_fixtures.json   recorded by the app's own code
 #                       (tools/test_vectors/generate_app_fixtures.dart): the
-#                       "app writes, server reads" direction of a sign-in and
-#                       of a save exchange;
+#                       "app writes, server reads" direction of a sign-in, of a
+#                       save exchange and of a request for the service's own
+#                       record;
 #   save_edge_packets.json   packets at the edges of the rules of § 4.8, where
 #                       one rule reads differently in Dart (the app),
 #                       JavaScript (the Node library) and .NET. `error` is the
@@ -44,9 +47,9 @@ const keep = {
     'mnemonic', 'seed_hex', 'x25519_private_hex', 'x25519_public_hex', 'ed25519_private_hex', 'ed25519_public_hex',
     'sender_address', 'recipient', 'recipient2', 'recipient3',
     'envelope', 'envelope_meta', 'envelope_to', 'envelope_to_meta', 'envelope_future_flags',
-    'save',
+    'save', 'request',
   ]],
-  'app_fixtures.json': [appPath, ['generatedBy', 'sender', 'reader', 'other', 'sentAtMs', 'envelopes', 'save']],
+  'app_fixtures.json': [appPath, ['generatedBy', 'sender', 'reader', 'other', 'sentAtMs', 'envelopes', 'save', 'request']],
 };
 for (const [name, [path, keys]] of Object.entries(keep)) {
   const data = JSON.parse(fs.readFileSync(path, 'utf8'));

@@ -226,27 +226,74 @@ public static class SavePacket
         foreach (var record in records.EnumerateArray()) CheckRecord(record, site, $"records[{i++}]");
     }
 
+    /// <summary>The service's own type (protocol § 4.8): a type name of the packet with a colon in it,
+    /// <c>&lt;host&gt;:&lt;name&gt;</c>. A data request may name it as its kind to ask such a record back (§ 4.6).</summary>
+    public static bool IsOwnType(string? value) =>
+        value is not null && value.Contains(':') && value.Length <= SaveLimits.Type && TypeRe.IsMatch(value);
+
+    /// <summary>A field name for a program (<see cref="SaveField.Key"/>) by the rules of the packet.</summary>
+    public static bool IsFieldKey(string? value) =>
+        value is not null && value.Length <= SaveLimits.FieldKey && KeyRe.IsMatch(value);
+
+    /// <summary>
+    /// The record the app sent back in reply to a data request for the service's own type (protocol § 4.6):
+    /// <paramref name="text"/> is a packet with exactly one record of the type <paramref name="kind"/>, by the
+    /// shape rules of the packet. Of its fields only those named in <paramref name="keys"/> are kept (an empty
+    /// set keeps the whole record, the fields without a key included). Anything else, and a record left
+    /// without fields, throws what <paramref name="bad"/> makes: the content never reaches the message.
+    /// </summary>
+    internal static SaveRecord Returned(string text, string kind, IReadOnlyCollection<string> keys, Func<Exception> bad)
+    {
+        if (Encoding.UTF8.GetByteCount(text) > SaveLimits.PacketBytes) throw bad();
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = SaveLimits.PacketBytes });
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException)
+        {
+            throw bad();
+        }
+        using (doc)
+        {
+            try
+            {
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) throw bad();
+                if (!(Member(root, "v") is { ValueKind: JsonValueKind.Number } v && v.GetDouble() == Version)) throw bad();
+                if (!(Member(root, "records") is { ValueKind: JsonValueKind.Array } records) || records.GetArrayLength() != 1) throw bad();
+                var raw = records[0];
+                var (type, _) = CheckRecordShape(raw, "record");
+                if (type != kind) throw bad();
+                var fields = new List<SaveField>();
+                foreach (var field in raw.GetProperty("fields").EnumerateArray())
+                {
+                    var key = StringMember(field, "key");
+                    if (keys.Count > 0 && !(key is not null && keys.Contains(key))) continue;
+                    fields.Add(new SaveField { Key = key, Name = field.GetProperty("name").GetString()!, Value = field.GetProperty("value").GetString()!, Type = StringMember(field, "type") });
+                }
+                if (fields.Count == 0) throw bad();
+                var description = StringMember(raw, "description");
+                return new SaveRecord
+                {
+                    Type = type,
+                    TypeName = raw.GetProperty("typeName").GetString()!,
+                    Title = StringMember(raw, "title"),
+                    Description = string.IsNullOrEmpty(description) ? null : description,
+                    Fields = fields,
+                };
+            }
+            catch (Exception e) when (e is SavePacketException or InvalidOperationException)
+            {
+                // The shape rules of the packet, or a string .NET cannot hold (a lone surrogate).
+                throw bad();
+            }
+        }
+    }
+
     private static void CheckRecord(JsonElement raw, string site, string at)
     {
-        if (raw.ValueKind != JsonValueKind.Object) throw Bad($"{at} is not an object");
-        var type = StringMember(raw, "type");
-        if (type is null || type.Length > SaveLimits.Type || !TypeRe.IsMatch(type))
-            throw Bad($"{at}.type must be lower-case latin letters, digits and . - _ : (at most {SaveLimits.Type}), starting with a letter or a digit");
-        if (Line(Member(raw, "typeName"), SaveLimits.TypeName, $"{at}.typeName").Length == 0) throw Bad($"{at}.typeName is empty");
-        if (Member(raw, "title") is { } title) Line(title, SaveLimits.Title, $"{at}.title");
-        if (Member(raw, "description") is { } description && !(description.ValueKind == JsonValueKind.String && description.GetString()!.Length <= SaveLimits.Description))
-            throw Bad($"{at}.description must be a string of at most {SaveLimits.Description}");
-        if (!(Member(raw, "fields") is { ValueKind: JsonValueKind.Array } rawFields) || rawFields.GetArrayLength() is 0 or > SaveLimits.Fields)
-            throw Bad($"{at}.fields must be a list of 1 to {SaveLimits.Fields} fields");
-        var fields = new List<(string? Key, string Value)>();
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        var i = 0;
-        foreach (var field in rawFields.EnumerateArray())
-        {
-            var item = CheckField(field, $"{at}.fields[{i++}]");
-            if (item.Key is not null && !keys.Add(item.Key)) throw Bad($"{at}.fields: the key {item.Key} repeats");
-            fields.Add(item);
-        }
+        var (type, fields) = CheckRecordShape(raw, at);
         if (!Dictionaries.TryGetValue(type, out var dictionary)) return;
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var custom = 0;
@@ -271,6 +318,32 @@ public static class SavePacket
                 CheckLinks(items, at);
                 return;
         }
+    }
+
+    /// <summary>The shape of a record and its limits, without the conditions of the known types: what a
+    /// record of the service's own type must satisfy, on the way to the vault and on the way back.</summary>
+    private static (string Type, List<(string? Key, string Value)> Fields) CheckRecordShape(JsonElement raw, string at)
+    {
+        if (raw.ValueKind != JsonValueKind.Object) throw Bad($"{at} is not an object");
+        var type = StringMember(raw, "type");
+        if (type is null || type.Length > SaveLimits.Type || !TypeRe.IsMatch(type))
+            throw Bad($"{at}.type must be lower-case latin letters, digits and . - _ : (at most {SaveLimits.Type}), starting with a letter or a digit");
+        if (Line(Member(raw, "typeName"), SaveLimits.TypeName, $"{at}.typeName").Length == 0) throw Bad($"{at}.typeName is empty");
+        if (Member(raw, "title") is { } title) Line(title, SaveLimits.Title, $"{at}.title");
+        if (Member(raw, "description") is { } description && !(description.ValueKind == JsonValueKind.String && description.GetString()!.Length <= SaveLimits.Description))
+            throw Bad($"{at}.description must be a string of at most {SaveLimits.Description}");
+        if (!(Member(raw, "fields") is { ValueKind: JsonValueKind.Array } rawFields) || rawFields.GetArrayLength() is 0 or > SaveLimits.Fields)
+            throw Bad($"{at}.fields must be a list of 1 to {SaveLimits.Fields} fields");
+        var fields = new List<(string? Key, string Value)>();
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var i = 0;
+        foreach (var field in rawFields.EnumerateArray())
+        {
+            var item = CheckField(field, $"{at}.fields[{i++}]");
+            if (item.Key is not null && !keys.Add(item.Key)) throw Bad($"{at}.fields: the key {item.Key} repeats");
+            fields.Add(item);
+        }
+        return (type, fields);
     }
 
     private static (string? Key, string Value) CheckField(JsonElement raw, string at)

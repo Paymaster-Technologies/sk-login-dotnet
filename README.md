@@ -11,7 +11,8 @@ card, a login or personal data, the user confirms in the app, and the
 fields fill in ([Data requests](#data-requests)). In the other direction
 the site hands records to the user's vault
 ([Saving to the vault](#saving-to-the-vault-draft), a draft in a
-pre-release).
+pre-release), and can ask such a record back
+([Getting a record back](#getting-a-record-back-draft), a draft too).
 
 This is the .NET implementation of the same protocol as
 [Paymaster-Technologies/sk-login](https://github.com/Paymaster-Technologies/sk-login) (Node:
@@ -210,14 +211,14 @@ in production: the form would be filled with asterisks.
 ## Saving to the vault (draft)
 
 > A draft: protocol § 4.8 is not final and the format may still change.
-> It ships only in the pre-release `0.6.0-beta.1` and needs a Secret
+> It ships only in pre-releases (now `0.7.0-beta.1`) and needs a Secret
 > Keeper build that knows the exchange (a beta; released builds answer
 > that the link is not supported). Do not build production flows on it yet.
 
 The `.nupkg` files of the pre-release are attached to its
-[release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.6.0-beta.1);
+[release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.7.0-beta.1);
 the widget with `mountSkSave` is `@paymastech/sk-login-widget`
-`0.10.0-beta.1` from the Node repository.
+`0.12.0-beta.1` from the Node repository.
 
 The mirror of a data request: the site hands records to the person and
 the app stores them in the vault. The records travel in an envelope
@@ -354,6 +355,84 @@ report is lost, the page stays in `delivered` until the time runs out and
 the widget says that the outcome is unknown. Do not tie anything
 irreversible to `saved`.
 
+## Getting a record back (draft)
+
+> A draft: this part of protocol § 4.6 ("A service's own type") is not
+> final and the format may still change. It ships only in pre-releases
+> (now `0.7.0-beta.1`, the `.nupkg` files are attached to its
+> [release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.7.0-beta.1))
+> and needs a Secret Keeper build that knows it (a beta; released builds
+> answer that the link is not supported). Do not build production flows
+> on it yet.
+
+A record the site gave to the vault under its own type
+(`shop.example:gift-card`, see "Saving to the vault") can be asked back.
+It is a data request whose `kind` is that type: the same routes, the same
+popup, the same three envelopes. Nothing new in the options: `DataRequest`
+is enough.
+
+```csharp
+// without the web framework
+var init = await data.InitAsync("shop.example:gift-card", owner, ctx);                           // the whole record
+var part = await data.InitAsync("shop.example:gift-card", owner, ctx, fields: new[] { "code" }); // only the field with key "code"
+// ...
+var poll = await data.PollAsync(sid, owner);   // poll.State == "filled" -> poll.Record and poll.Values
+```
+
+```html
+<script>
+  const back = SkLoginWidget.mountSkRequest({
+    apiBase: '/api/sk',
+    onFilled: ({ record, values, sender }) => {
+      // record: { type, typeName, title?, description?, fields: [{ key?, name, value, type? }] }
+      // values: the same values by key, for the fields that have one
+      showCard(record.title, values.number, values.code);
+    },
+  });
+  button.addEventListener('click', () => back.open('shop.example:gift-card'));
+  // only some fields: back.open('shop.example:gift-card', { fields: ['code'] })
+</script>
+```
+
+The widget with `record` in `onFilled` is `@paymastech/sk-login-widget`
+`0.12.0-beta.1` from the Node repository. `POST request/init` takes any
+type with a colon as the service's own: if your page must ask only for
+certain types, check `kind` in a route of your own before it reaches the
+module, as you would check any input of the page.
+
+What the app does with such a link:
+
+- It offers only the records **this site** saved under **this type**: the
+  record keeps the site it came from, and the app compares it with the
+  `site` of the link as a whole, path included. A record of another site
+  is never offered, whatever type name that site wrote. A record the
+  person received from a contact fits like one received from the site.
+- Several records fit: the app offers the first and lets the person pick
+  another of them. No record fits: the app says so and sends nothing,
+  your page waits until the request runs out.
+- The consent screen shows the record with the captions of the fields
+  that will be sent, never the values.
+- The answer is a packet with that one record, in the form you gave it
+  in; `Title` is the name the record has now (the person may have renamed
+  it). With `fields`, only the fields with those keys come; a name the
+  record does not have is simply absent.
+- Records of known types (`login-password`, `totp`, `text-note`, `links`)
+  are not returned this way: ask for a password with the kind
+  `login-password`.
+
+The server checks that the answer is a packet with exactly one record of
+the type issued for the sid (otherwise `kind-mismatch`) and keeps only
+the requested fields. `DataRequestPoll.Record` is that record
+(`SaveRecord`), `Values` are its values by key, for the fields that have
+one; `request/status` answers `{ state: "filled", values, record, … }`.
+The test mode does not mask such a record: it is your own data.
+
+**What it proves.** The sender's address is proven by the exchange; the
+content of the record is the person's word, exactly like a form filled in
+by hand, which this replaces. When you need to be sure of the content,
+put your own signature or number into a field of the record when you
+issue it and check it when it comes back.
+
 ## How the app finds your server
 
 The QR (and the `sk://` link) carries the request together with who you
@@ -445,8 +524,8 @@ except `GET target` carries `Cache-Control: no-store`.
 | `POST <prefix>/code` | browser | `{ sid, code }` | `{ ok: true, ...extra }`, `403 { denied, reason, message }` or `4xx { error, message }` |
 | `GET <prefix>/target` | people | | `{ id, site?, v, url, requestUrl?, serverAddress, checkDigits }`; for a site `url` and `requestUrl` are `https://<site>/sk/…` |
 | `POST /sk/request` | app | `text/plain`, envelope | challenge envelope as `text/plain` (for `sk-data-request`), `204` (for `sk-data` and `sk-data-cancel`) or `4xx { error, message }` |
-| `POST <prefix>/request/init` | page with a session | `{ kind, fields? }` | `{ sid, kind, fields, payloadUrl, schemeUrl, expiresAt, ttlMs, expiresInMs, qrSvg? }` |
-| `GET <prefix>/request/status?sid=` | page with a session | | `{ state, expiresInMs? }`, `state`: `new`, `challenged`, `cancelled`, `expired`; once `{ state: "filled", values, sender, filledAt, masked? }` (`masked: true` when the app sent the values masked, see "Test mode") |
+| `POST <prefix>/request/init` | page with a session | `{ kind, fields? }`; `kind` is a record type of the dictionary or the service's own type (draft) | `{ sid, kind, fields, payloadUrl, schemeUrl, expiresAt, ttlMs, expiresInMs, qrSvg? }` |
+| `GET <prefix>/request/status?sid=` | page with a session | | `{ state, expiresInMs? }`, `state`: `new`, `challenged`, `cancelled`, `expired`; once `{ state: "filled", values, sender, filledAt, masked? }` (`masked: true` when the app sent the values masked, see "Test mode"); for the service's own type also `record` (draft, see "Getting a record back") |
 | `POST /sk/save` (draft) | app | `text/plain`, envelope | challenge envelope as `text/plain` (for `sk-save-request`); for `sk-save-claim` the packet envelope as `text/plain`, or `202` with an empty body while the page has not confirmed (the app repeats the claim); `204` (for `sk-save-done` and `sk-save-cancel`) or `4xx { error, message }` |
 | `POST <prefix>/save/init` (draft) | page with a session | any JSON object, passed to `Save.Offer` | `{ sid, count, bound, payloadUrl, schemeUrl, expiresAt, ttlMs, expiresInMs, qrSvg? }`, `404 { error: "nothing-to-save" }`, `500 { error: "bad-packet" \| "bad-version" \| "foreign-site" }` when your records break the format (the reason is in the log of the service) |
 | `GET <prefix>/save/status?sid=` (draft) | page with a session | | `{ state, expiresInMs }` for `new`, `challenged`, `approved`; `{ state: "waiting", code, sender, expiresInMs }`; `{ state: "delivered", sender }`; `{ state: "saved", sender, saved }`; `{ state }` for `cancelled`, `declined`, `expired` |
@@ -467,8 +546,8 @@ do the same with `Save` and its `Owner`; `save/init` also answers
 | `code-invalid` | 400 / 410 | the code did not match; after 5 attempts the request is closed (410) |
 | `access-denied` | 403 | `Access` returned `Denied`; `reason` carries its reason. Saving (draft): the request is bound to another Secret Keeper profile |
 | `declined` | 403 | saving (draft): the person pressed "Decline" on the page; the waiting app gets this refusal |
-| `kind-mismatch` | 400 | data request: the app sent another kind than the page asked for, or values that are not a record of strings |
-| `bad-kind`, `bad-fields` | 400 | `request/init`: `kind` is not a record type, or `fields` is not a list of keys of its dictionary |
+| `kind-mismatch` | 400 | data request: the app sent another kind than the page asked for, or values that are not a record of strings; for the service's own type (draft): the answer is not a packet with exactly one record of the type asked, or none of the requested fields is in it |
+| `bad-kind`, `bad-fields` | 400 | `request/init`: `kind` is neither a record type nor a service's own type, or `fields` is not a list of keys of its dictionary (for the service's own type: of field keys by the rules of the packet) |
 
 `OnAuthenticated` is called exactly once per request: on the first
 `status` with `authenticated` or on a successful `code`. Further `status`

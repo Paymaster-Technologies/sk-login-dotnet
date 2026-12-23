@@ -71,6 +71,15 @@ On a staging environment set `TestMode = true` in the options: the link
 carries `mode=test`, the app sends the values partly masked, and
 `poll.Masked` tells the page that they are not real data.
 
+A record the site gave to the vault under its own type can be asked back
+(a draft of protocol § 4.6 that may still change; it needs a Secret
+Keeper build that knows it): the kind of the request is that type,
+`data.InitAsync("shop.example:gift-card", owner, ctx)`, optionally with
+`fields` as the keys of the fields wanted. The app answers with a packet
+of that one record; `poll.Record` is the record, `poll.Values` its values
+by key. `Kinds.RequestSet(kind, asked)` tells whether a kind and a list of
+fields sent by a page make a request.
+
 Saving to the vault (protocol § 4.8, a draft that may still change; it
 needs a Secret Keeper build that knows the exchange) is `SkSave`: the
 site hands records to the person, the app stores them.

@@ -1,7 +1,7 @@
 // Minimal ASP.NET Core app with Secret Keeper: /sk/login, /sk/request and /sk/save for the
 // app, browser routes under /api/sk, a page with the widget at / (sign-in with a
-// cookie session, a card form filled from the vault and records handed to the vault),
-// and /me that reads the session.
+// cookie session, a card form filled from the vault, records handed to the vault and
+// asked back), and /me that reads the session.
 //
 //   SK_SERVER_MNEMONIC="word1 … word12" dotnet run --project examples/AspNetCoreDemo
 //
@@ -81,8 +81,9 @@ builder.Services.AddSkLogin<User>(o =>
         Store = redis is null ? null : new RedisDataRequestStore(redis.GetDatabase(), identity),
         OnState = change => bus.PublishAsync(change.Sid),
         // What the card is asked for: the app shows these lines on its consent screen. A real service takes
-        // them from the order of the session, never from the request body.
-        Items = (_, _) => ValueTask.FromResult<IReadOnlyList<ContextItem>?>(new[]
+        // them from the order of the session, never from the request body. A record asked back (the
+        // service's own type) has no order behind it.
+        Items = (_, kind) => ValueTask.FromResult<IReadOnlyList<ContextItem>?>(kind != Kinds.CardDetails ? null : new[]
         {
             new ContextItem("Order", "Demo order No. 1024"),
             new ContextItem("Amount", "100.00 USD"),
@@ -137,7 +138,8 @@ app.MapGet("/me", async (HttpContext http) =>
 {
     var token = http.Request.Cookies["demo_session"];
     var address = token is null ? null : await sessions.GetAsync(token);
-    return Results.Json(new { user = address is null ? null : new User(address) });
+    // host: the page builds the names of the site's own record types from it ("<host>:gift-card").
+    return Results.Json(new { user = address is null ? null : new User(address), host = site.Split('/')[0] });
 });
 
 app.MapGet("/logout", async (HttpContext http) =>
@@ -206,15 +208,22 @@ if (Environment.GetEnvironmentVariable("DEMO_FAKE_PHONE") is not null)
     });
 
     // The same for a data request: the app asks, reads the code from the challenge and sends a sample
-    // card. It sends the CVV too, as older app builds did: the server drops it.
-    app.MapPost("/demo/phone/data", async (string sid, string? cancel, SkLoginService<User> sk) =>
+    // card. It sends the CVV too, as older app builds did: the server drops it. With kind=<host>:gift-card
+    // (and fields=code for a part of it) the phone answers the way the app answers a request for a record
+    // the site gave: a packet with that one record, as if the site had saved it before.
+    app.MapPost("/demo/phone/data", async (string sid, string? cancel, string? kind, string? fields, SkLoginService<User> sk) =>
     {
         var target = sk.Core.Target;
-        var fields = Kinds.All[Kinds.CardDetails];
-        // In the test mode the app masks the values and marks both of its envelopes.
-        var masked = sk.Request!.TestMode;
+        kind ??= Kinds.CardDetails;
+        var own = Kinds.IsOwnType(kind);
+        var set = own ? Kinds.RequestSet(kind, fields?.Split(',')) : Kinds.All[Kinds.CardDetails];
+        if (set is null || (!own && kind != Kinds.CardDetails))
+            return Results.Json(new { error = "bad-kind", message = "the phone of the demo knows card-details and the site's own types" }, statusCode: 400);
+        // In the test mode the app masks the values and marks both of its envelopes; a record of the
+        // site's own type is never masked.
+        var masked = !own && sk.Request!.TestMode;
         string Env(string type, string text = "", string? code = null, int challenge = 1) =>
-            Envelope.Encrypt(phone, sk.ServerAddress, text, SkDataRequest.RequestMeta(target, type, sid, Kinds.CardDetails, fields, code, challenge, masked));
+            Envelope.Encrypt(phone, sk.ServerAddress, text, SkDataRequest.RequestMeta(target, type, sid, kind, set, code, challenge, masked));
         try
         {
             var reply = await sk.HandleDataEnvelopeAsync(Env("sk-data-request", challenge: 2), Lang.En);
@@ -228,6 +237,21 @@ if (Environment.GetEnvironmentVariable("DEMO_FAKE_PHONE") is not null)
                 await sk.HandleDataEnvelopeAsync(Envelope.Encrypt(phone, sk.ServerAddress, string.Empty, meta), Lang.En);
                 return Results.Json(new { cancelled = true, items });
             }
+            if (own)
+            {
+                // The sample gift card under the asked type, only the fields of the request set.
+                var given = SaveSamples.For("gift-card", target)![0];
+                var record = new SaveRecord
+                {
+                    Type = kind,
+                    TypeName = given.TypeName,
+                    Title = given.Title,
+                    Description = given.Description,
+                    Fields = given.Fields.Where(field => set.Count == 0 || (field.Key is not null && set.Contains(field.Key))).ToArray(),
+                };
+                await sk.HandleDataEnvelopeAsync(Env("sk-data", SavePacket.Text(new[] { record }, target), code), Lang.En);
+                return Results.Json(new { sent = true, items, address = phone.Address });
+            }
             var card = masked
                 ? new { holder = "IV** ****OV", pan = "41** **** **** **11", exp = "1*/*9", cvv = "***" }
                 : new { holder = "IVAN IVANOV", pan = "4111 1111 1111 1111", exp = "12/29", cvv = "123" };
@@ -237,6 +261,11 @@ if (Environment.GetEnvironmentVariable("DEMO_FAKE_PHONE") is not null)
         catch (LoginException e)
         {
             return Results.Json(new { error = e.Code, message = e.Message }, statusCode: e.Status);
+        }
+        catch (SavePacketException e)
+        {
+            // A type of another host: this site cannot have given such a record.
+            return Results.Json(new { error = e.Code, message = e.Message }, statusCode: 400);
         }
     });
 

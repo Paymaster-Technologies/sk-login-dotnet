@@ -57,6 +57,48 @@ public static class Kinds
         }
         return RequestFields(kind, keys);
     }
+
+    /// <summary>The service's own type (protocol § 4.6, a draft): a type name of a save packet with a colon in
+    /// it, <c>&lt;host&gt;:&lt;name&gt;</c>. A request of this kind asks back a record the site gave to the vault
+    /// under that type.</summary>
+    public static bool IsOwnType(string? value) => SavePacket.IsOwnType(value);
+
+    /// <summary>The request set of a request for the service's own type: the key names wanted, in the order
+    /// given, without repeats. No list and an empty list both mean the whole record. null when a name is not
+    /// a field key by the rules of the packet, or there are more names than a record has fields.</summary>
+    public static IReadOnlyList<string>? OwnTypeFields(IEnumerable<string>? asked = null)
+    {
+        if (asked is null) return Array.Empty<string>();
+        var set = new List<string>();
+        foreach (var key in asked)
+        {
+            if (!SavePacket.IsFieldKey(key)) return null;
+            if (!set.Contains(key)) set.Add(key);
+        }
+        return set.Count > SaveLimits.Fields ? null : set;
+    }
+
+    /// <summary>The request set for a kind of either sort: a dictionary kind (<see cref="RequestFields(string, IEnumerable{string}?)"/>)
+    /// or the service's own type (<see cref="OwnTypeFields"/>). null when <paramref name="kind"/> is neither,
+    /// or <paramref name="asked"/> does not fit it.</summary>
+    public static IReadOnlyList<string>? RequestSet(string? kind, IEnumerable<string>? asked = null)
+    {
+        if (IsKind(kind)) return RequestFields(kind!, asked);
+        return IsOwnType(kind) ? OwnTypeFields(asked) : null;
+    }
+
+    /// <summary>Same, for the JSON value of fields a page sent: anything but a list of strings is null.</summary>
+    public static IReadOnlyList<string>? RequestSet(string? kind, JsonElement asked)
+    {
+        if (asked.ValueKind != JsonValueKind.Array) return null;
+        var keys = new List<string>();
+        foreach (var item in asked.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) return null;
+            keys.Add(item.GetString()!);
+        }
+        return RequestSet(kind, keys);
+    }
 }
 
 public enum DataRequestState
@@ -75,8 +117,10 @@ public sealed class DataPending : ISidEntry
 {
     public required string Sid { get; set; }
     public long Rev { get; set; }
+    /// <summary>A dictionary kind or the service's own type.</summary>
     public required string Kind { get; set; }
-    /// <summary>The request set: the keys the app may send, in dictionary order.</summary>
+    /// <summary>The request set: the keys the app may send, in dictionary order; for the service's own type
+    /// the key names wanted, empty for the whole record.</summary>
     public required List<string> Fields { get; set; }
     /// <summary>The page session that opened the request: only it receives the values.</summary>
     public required string Owner { get; set; }
@@ -92,6 +136,8 @@ public sealed class DataPending : ISidEntry
     public int CodeAttempts { get; set; }
     /// <summary>Field values after step 3 (Filled), until the first poll.</summary>
     public Dictionary<string, string>? Values { get; set; }
+    /// <summary>The record that came back (the service's own type), until the first poll.</summary>
+    public SaveRecord? Record { get; set; }
     /// <summary>The app sent the values masked (test mode): they are not real data.</summary>
     public bool Masked { get; set; }
     public long? FilledAt { get; set; }
@@ -184,14 +230,17 @@ public abstract record DataReply
 
 /// <summary>State for the page: new, challenged (with <paramref name="ExpiresInMs"/>, time left by the server
 /// clock), cancelled, expired, or filled with the values, once. <paramref name="Masked"/>: the app sent the
-/// values partly masked (test mode), they are not real data.</summary>
+/// values partly masked (test mode), they are not real data. <paramref name="Record"/>: the request was for
+/// the service's own type, the record the site gave to the vault came back; <paramref name="Values"/> then
+/// holds the values of its fields that have a key.</summary>
 public sealed record DataRequestPoll(
     string State,
     long? ExpiresInMs = null,
     IReadOnlyDictionary<string, string>? Values = null,
     string? Sender = null,
     long? FilledAt = null,
-    bool Masked = false);
+    bool Masked = false,
+    SaveRecord? Record = null);
 
 /// <summary>
 /// Data request from the Secret Keeper vault, server side (secret_keeper/docs/protocol.md § 4.6).
@@ -210,6 +259,12 @@ public sealed record DataRequestPoll(
 ///    ignored, the card CVV of older app builds included), state filled.
 /// 4. The page polls: on filled it receives the values once and the request is wiped; another
 ///    session never sees the request.
+///
+/// The service's own type (a draft): a kind with a colon, <c>&lt;host&gt;:&lt;name&gt;</c>, asks back a record the
+/// site gave to the vault under that type (protocol § 4.8). fields are then the key names wanted. The
+/// app offers only the records this site saved under this type and sends one as a packet with that one
+/// record; the server checks the packet (one record, the type issued for the sid), keeps the requested
+/// fields and the poll carries the record.
 ///
 /// There is no access list: such a form usually lives on a page without sign-in, any address may hand
 /// over a record. The values live only in the store until the first poll that returns them: never log
@@ -283,15 +338,29 @@ public sealed class SkDataRequest
     /// request to some keys of the kind dictionary; an empty list is the whole dictionary. <paramref name="items"/>
     /// are the service's lines about this request (what the data is for: the shop, the amount, the order), ready
     /// to show: the app puts them on its consent screen as they are, before the browser context (challenge v2;
-    /// a build that asks for v1 shows none).</summary>
-    /// <exception cref="ArgumentException">unknown kind, or a key outside its dictionary</exception>
+    /// a build that asks for v1 shows none). <paramref name="kind"/> may be the service's own type
+    /// (<c>shop.example:gift-card</c>, a draft): the request asks back a record the site gave to the vault,
+    /// <paramref name="fields"/> are then the key names wanted.</summary>
+    /// <exception cref="ArgumentException">unknown kind, or a key outside its dictionary (for the service's own
+    /// type: a name that is not a field key)</exception>
     public async Task<DataRequestInit> InitAsync(string kind, string owner, RequestContext? ctx = null, IEnumerable<string>? fields = null, IEnumerable<ContextItem>? items = null, CancellationToken ct = default)
     {
         var asked = fields?.ToList();
-        var set = Kinds.RequestFields(kind, asked)
-            ?? throw new ArgumentException(
-                $"SkDataRequest: fields must be a list of keys from the {kind} dictionary ({string.Join(", ", Kinds.All[kind])}), got [{string.Join(", ", asked!)}]",
-                nameof(fields));
+        IReadOnlyList<string> set;
+        if (Kinds.IsOwnType(kind))
+        {
+            set = Kinds.OwnTypeFields(asked)
+                ?? throw new ArgumentException(
+                    $"SkDataRequest: fields of the service's own type must be field keys of the record (latin letters, digits and . - _, at most {SaveLimits.FieldKey} each, at most {SaveLimits.Fields} names)",
+                    nameof(fields));
+        }
+        else
+        {
+            set = Kinds.RequestFields(kind, asked)
+                ?? throw new ArgumentException(
+                    $"SkDataRequest: fields must be a list of keys from the {kind} dictionary ({string.Join(", ", Kinds.All[kind])}), got [{string.Join(", ", asked!)}]",
+                    nameof(fields));
+        }
         var sid = Wire.NewSid();
         var createdAt = _now();
         var expiresAt = createdAt + Wire.Ms(Ttl);
@@ -380,10 +449,22 @@ public sealed class SkDataRequest
             if (!Wire.CodeMatches(entry.Code, Wire.StringOf(meta.Data, "code") ?? string.Empty))
                 return Wire.WrongCode<DataReply>(++entry.CodeAttempts);
             // Malformed data does not burn the code: the app may send it again.
-            var values = ParseValues(content.Text, entry.Fields, texts);
+            // A dictionary kind is answered by the values, the service's own type by a packet with the one record.
+            Dictionary<string, string> values;
+            SaveRecord? record = null;
+            if (Kinds.IsKind(entry.Kind))
+            {
+                values = ParseValues(content.Text, entry.Fields, texts);
+            }
+            else
+            {
+                record = SavePacket.Returned(content.Text, entry.Kind, entry.Fields, () => new LoginException(400, RefusalCode.KindMismatch, texts.KindMismatch));
+                values = record.Fields.Where(field => field.Key is not null).ToDictionary(field => field.Key!, field => field.Value);
+            }
             entry.Code = null;
             entry.State = DataRequestState.Filled;
             entry.Values = values;
+            entry.Record = record;
             // The app says so itself: by mode=test in the link or for a demo host it knows.
             // The page learns that the values are not real data.
             entry.Masked = meta.Data.TryGetProperty("masked", out var masked) && masked.ValueKind == JsonValueKind.True;
@@ -404,7 +485,7 @@ public sealed class SkDataRequest
         {
             // Nothing changes a filled request but the poll that takes it.
             if (!await _store.DeleteAsync(sid, entry.Rev, ct)) return new DataRequestPoll("expired");
-            return new DataRequestPoll("filled", Values: entry.Values!, Sender: entry.Sender!, FilledAt: entry.FilledAt!, Masked: entry.Masked);
+            return new DataRequestPoll("filled", Values: entry.Values!, Sender: entry.Sender!, FilledAt: entry.FilledAt!, Masked: entry.Masked, Record: entry.Record);
         }
         if (entry.State == DataRequestState.Cancelled) return new DataRequestPoll("cancelled");
         return new DataRequestPoll(StateName(entry.State), ExpiresInMs: entry.ExpiresAt - _now());

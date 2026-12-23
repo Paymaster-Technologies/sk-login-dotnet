@@ -44,6 +44,24 @@ public static class SkLoginEndpointRouteBuilderExtensions
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    /// <summary>A record that came back, in the form of the packet: absent members are not written.</summary>
+    private static Dictionary<string, object> RecordJson(SaveRecord record)
+    {
+        var json = new Dictionary<string, object> { ["type"] = record.Type, ["typeName"] = record.TypeName };
+        if (record.Title is not null) json["title"] = record.Title;
+        if (record.Description is not null) json["description"] = record.Description;
+        json["fields"] = record.Fields.Select(field =>
+        {
+            var item = new Dictionary<string, object>();
+            if (field.Key is not null) item["key"] = field.Key;
+            item["name"] = field.Name;
+            item["value"] = field.Value;
+            if (field.Type is not null) item["type"] = field.Type;
+            return item;
+        }).ToList();
+        return json;
+    }
+
     /// <summary>
     /// The Secret Keeper routes. For the app: POST /sk/login, POST /sk/request and POST /sk/save (text/plain
     /// envelopes; the app builds these URLs from the site in the QR, so they are mapped at the root of the
@@ -73,14 +91,20 @@ public static class SkLoginEndpointRouteBuilderExtensions
             if (owner is null) return Unauthorized();
             var payload = await ReadJsonObjectAsync(http.Request, sk.Options.MaxBodyBytes, ct);
             var kind = StringOf(payload, "kind");
-            if (!Kinds.IsKind(kind)) return Error(400, "bad-kind", "kind must be one of: " + string.Join(", ", Kinds.Ids));
-            // The page may narrow the request to some keys of the kind dictionary, nothing else;
-            // no list or an empty one asks for the whole dictionary.
+            // A dictionary kind, or the service's own type (<host>:<name>): a record the site gave to the vault comes back.
+            if (Kinds.RequestSet(kind) is null) return Error(400, "bad-kind", "kind must be the service's own type (<host>:<name>) or one of: " + string.Join(", ", Kinds.Ids));
+            // The page may narrow the request to some keys of the kind dictionary (for the service's own
+            // type: to some field keys of the record), nothing else; no list or an empty one asks for the whole.
             IReadOnlyList<string>? fields = null;
             if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("fields", out var asked))
             {
-                fields = Kinds.RequestFields(kind!, asked);
-                if (fields is null) return Error(400, "bad-fields", $"fields must be a list of keys of the {kind} dictionary: " + string.Join(", ", Kinds.All[kind!]));
+                fields = Kinds.RequestSet(kind, asked);
+                if (fields is null)
+                {
+                    return Error(400, "bad-fields", Kinds.IsKind(kind)
+                        ? $"fields must be a list of keys of the {kind} dictionary: " + string.Join(", ", Kinds.All[kind!])
+                        : "fields must be a list of field keys of the record");
+                }
                 if (asked.GetArrayLength() == 0) fields = null;
             }
             var items = sk.Options.DataRequest.Items is { } describe ? await describe(http, kind!) : null;
@@ -98,6 +122,7 @@ public static class SkLoginEndpointRouteBuilderExtensions
             if (poll.Values is not null)
             {
                 body["values"] = poll.Values;
+                if (poll.Record is not null) body["record"] = RecordJson(poll.Record);
                 body["sender"] = poll.Sender;
                 body["filledAt"] = poll.FilledAt;
                 if (poll.Masked) body["masked"] = true;

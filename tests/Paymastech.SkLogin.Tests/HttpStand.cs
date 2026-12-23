@@ -94,6 +94,8 @@ internal sealed class Stand : IAsyncDisposable
         return Client.SendAsync(req);
     }
 
+    /// <summary>meta as the app writes it: the set it declares is the whole dictionary, for the service's own
+    /// type the whole record (an empty list).</summary>
     public string Meta(string type, string sid, string kind, string? code = null, int challenge = 1, bool masked = false) =>
-        SkDataRequest.RequestMeta(Site, type, sid, kind, Kinds.All[kind], code, challenge, masked);
+        SkDataRequest.RequestMeta(Site, type, sid, kind, Kinds.IsKind(kind) ? Kinds.All[kind] : Array.Empty<string>(), code, challenge, masked);
 }

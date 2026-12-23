@@ -2,71 +2,71 @@
   "generatedBy": "flutter test tools/test_vectors/generate_app_fixtures.dart",
   "sender": {
     "mnemonic": [
-      "radio",
-      "client",
-      "duty",
-      "layer",
-      "task",
-      "dress",
-      "panther",
-      "era",
-      "hover",
-      "march",
-      "grab",
-      "inherit"
+      "legal",
+      "rain",
+      "action",
+      "lonely",
+      "fade",
+      "royal",
+      "galaxy",
+      "lizard",
+      "cram",
+      "tide",
+      "oval",
+      "twin"
     ],
-    "address": "sk1w5r36605aww4rqd996z6tlqpapwt4hp0rrwwcqf4um3awp2ycuuser7ps0"
+    "address": "sk1jxz6hfhdjnqqs7d0zk56hdrkfqlrjg0ysgzcd2u73tu0ka0qwuhqpqp9zg"
   },
   "reader": {
     "mnemonic": [
-      "peanut",
-      "topic",
-      "wire",
-      "pizza",
-      "april",
-      "shop",
-      "fringe",
-      "market",
-      "trumpet",
-      "butter",
-      "umbrella",
-      "behind"
+      "cross",
+      "melody",
+      "reduce",
+      "cute",
+      "estate",
+      "canvas",
+      "satoshi",
+      "design",
+      "zoo",
+      "olympic",
+      "life",
+      "adjust"
     ],
-    "address": "sk1999svnr2tjlz5kcefmsyyz7a48m4907dlk0cdup5c02cljlu0yrs8uunh7"
+    "address": "sk18ryx4sgjtqlug7td68y9hgxver4cmjt0kt944mpwt96wrz75talq3d9c57"
   },
   "other": {
-    "address": "sk169rx8qewa24ujhj3fvqyymnvwmgzxxa3zdxtrxnk52eshrvydczskyqv42"
+    "address": "sk1sd2upmnymmf7a0yty7jsk8h3tlzaajsyjltmhpwxq0qxna2swd3qtuzqek"
   },
   "sentAtMs": 1785164645000,
   "envelopes": {
     "to_reader": {
-      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAnUHHWn0651RgaUuhaX8AehcutwvGNzsATXm49cFRMc5b5R9VXoiFGVzucHqn9+3CXqj7TGIG0YOpXzE3ra/8UMC6oXfojrKGfSg9RyqU/pgD9XwqFCYZMvUQgpN1+thnENgR3H7X0LeQQri5COcPzr2yM2naqix3QeTGq94lGN5YQyj2rErJCqpG1epJhV2XVAig/dyZxzvh7Yhr895vL7SynRVlEiVRqOr4RJIsZENMhc5ODyKamdaU5AppPaWcIqqvev72SR9hCMVQAtJ5tWbu5wFA4Q2qTNlN0s2JFoUoGx/HmU52DhPwJCEEfE8yQ2D7OrdgFtglJsrfX0IAMgF0VvJOP46bzwPwUbFVzIIcK1dXKxKBHzWVR/F59fTdUFLafM9Tgm7gijRS99isSczwHuOA0w6LBzWqTvIbKNTT/tsp8UBcrogi9IwpH1elcvuA8X8tFT0R9Uk3/P9TJfwmsEBkxmahlozWXL/C2ZtuJfWJLncxLXYRJn98kixOVXcxTc9iChErdg=\n-----END SECRET MESSAGE V1-----",
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nApGFq6btlMAIea8Vqau0dkg+OSHkggWGq56K+Pt14Hcu4fD2yhPFFlOXSOVULWjRNhtLfy8fOAeQvrENLLLhIiMCctsXY+JIeeVfheeu4+537BY2HO0NGT50Xk/tQGn+lJTbCYMZe6eGVwho3FijpMItzKIaAG4fLZbNeEtRMwEsbBFeOh2mk4bRMxoxTWAgw707sOllkcl2MnfL2vQ1WQ1X2FooCdw3/DFXT1jJHOBcu72ofHrlpLmffliq2kHxxeBiTNnJ1iE3Myy1ZsmBsLpYlhDMH3HkPAxomtHSpENbuRvlzzLHTI30trTFVBMo86IsomPC5sXDuJxZu2mo3vgZjFfJw3HCh4BufajQfKWOOgeZNVw+1QkJgBiNGYOAwasf4nL+kWlq3z6Vr0VfrWS81S3dgsdOeMhF9caka/7bCtjgme2O5+AsDx9NtpRiBoBdOzjAJIipG2/jsGhKAQcS1Cn40LVdc7aGhwRUpVfhON2YGJds31GYpnBNwNuUwuxj4NlVvmaLLuE=\n-----END SECRET MESSAGE V1-----",
       "text": "**Жирный** и _курсив_\n\n- пункт\n- второй\n\n| Кто | Сколько |\n|---|---|\n| Петя | 100 |",
       "recipients": [
-        "sk1999svnr2tjlz5kcefmsyyz7a48m4907dlk0cdup5c02cljlu0yrs8uunh7"
+        "sk18ryx4sgjtqlug7td68y9hgxver4cmjt0kt944mpwt96wrz75talq3d9c57"
       ]
     },
     "to_reader_meta": {
-      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAnUHHWn0651RgaUuhaX8AehcutwvGNzsATXm49cFRMc549TeNajAYFOZp5nU3Cgk/Pcq9QHlXbcK6MsQJ8YTBiQDJSj1jisJdtibVrGSCeLspzxSW1tIEQ9P5nqWA2Kro3G/UAXl5ynb7iRx4y97qibDiDjnBlABp7S++8mmtrrOaCjmzQZnY/WYThQ44nrvWBOZTyrcjydBHxy3/SplCLLAvqkngnPgxGWE3SeE1TmTClvsBfbR6gFk5XU1sxmp3oQMza6kJqmCHe29U+nLS3AM1CM2h1no/R8olXh8THCe+HL4VZboc0jTQGfL2mssXxKAzvLtBYyGPbitSgPtR4Mqr0zvrq6XATZ81BUyL4buXGF35BdC+nSk++5BPAmUn+8tJTItkYG9YkXgD/nlu3Mv58O1am4suPPXbfN3+0nV9CWPAVk9T3yqQlp3W/ZN5nJUARPm3TQMtE1liiWsW/DQn+tA2wCqPsw+G+e0UJiG+JpYgt0KUc4HhxHiYJ3ngQETdvw2mV1kWz9TMEnHTpZdOit78TskDvuS0f94Nbcvb8QZ3HuYwxJlOrx+lmC7ck+Xiytla6n9t/zrM/Q6QRa64A==\n-----END SECRET MESSAGE V1-----",
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nApGFq6btlMAIea8Vqau0dkg+OSHkggWGq56K+Pt14HcupIJII6OTsQ9FVUH5p1BWH1rKYAyIUDixisev8vK1hC8Dsm3Ko32rigJzf/ONibTBMJWps0crtc012iNMilrYSM5mksEgbfblJdPxuNQ4NlfleoaktnlVpTNLnl7TqksBZjqcSmhqTMkzuQGIEBxa57gw5e4rbLlnTWY0aetFisN7aGvuRXa4ICFJJ+zd1Xkq6g4dyo/7+QQmuto4gPsLg1wHsWsqIFtr6dmwn4729j7wZPpSe1DmlalMUq0LjIA+FpPDBI8pXfT8C6V+LCceEOfvxFr5WIDqc9PeQhw0jTiWMBHW/o40/7ADS7R+Vu9UHxs530YmZB2Mh9mGWAVhXvmyEgIlRRnVd2V454OfAt9CifaxJg/xumRgLyeXqWwHW1/Th7sMxx55jqM8SPOzp3sZriN1QMOVcVucQAxKBwX/3r5arBDEgrTv7W52f6Pi26/5VB/rCri8B7xr6qza1SmfV3MaMKYyewXupOw5SqTm/lqD2WceYncbfFjgW+ypE9xW1111Zl8Yj29b+t/mocFF3p+X4Aq7aS65cGV9g1Qjcg==\n-----END SECRET MESSAGE V1-----",
       "text": "привет из приложения",
       "meta": "{\"type\":\"ping\",\"data\":42}",
       "recipients": [
-        "sk1999svnr2tjlz5kcefmsyyz7a48m4907dlk0cdup5c02cljlu0yrs8uunh7",
-        "sk169rx8qewa24ujhj3fvqyymnvwmgzxxa3zdxtrxnk52eshrvydczskyqv42"
+        "sk18ryx4sgjtqlug7td68y9hgxver4cmjt0kt944mpwt96wrz75talq3d9c57",
+        "sk1sd2upmnymmf7a0yty7jsk8h3tlzaajsyjltmhpwxq0qxna2swd3qtuzqek"
       ]
     },
     "to_self": {
-      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAilLBkxqXL4qWxlO4EIL3an3Ur/N/Z+G8DTD1Y/L/HkHqR3HVpK8fqzd3C4jEC7MFkvpuMmUSpXPBwaEd27jlywBjTBPHlkC6fh+QRE+uxVF+nzrbBmNJ2ZNvx0m0j5Yza5adA4FTFaJ0M62ZaS3f1BNPaSHlnvHA4jsSfVJuC5t7zcpkeH5YfJSgXbAy1mmNy1EW+9rO1eybg1rpLK6AfdtOvBXsgCta/oEciSMP3ISzj49OTwEQgUT\n-----END SECRET MESSAGE V1-----",
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+kAddzlZsKpa4EEYZ9nbzXnVLNHWgXNJORH0tAsybdWEBpR/lzBp2aQwcceVK1yOVbEh7jvtXC3IlSbU/f4z/FQiGR1i7c45orsvQXCh9nUU4edlnMpulebiO2YaE+Ajkx+N6qkBthRc0icknvPyBKKvnHS4/MoRtrhXq8WsiPBh7V8YHkLhPkIVToQ1pMC+R24CMmfixQjVV\n-----END SECRET MESSAGE V1-----",
       "text": "заметка себе"
     }
   },
   "save": {
     "site": "shop.example",
     "sid": "fixture-save-sid-0001",
-    "app_address": "sk1999svnr2tjlz5kcefmsyyz7a48m4907dlk0cdup5c02cljlu0yrs8uunh7",
-    "server_address": "sk1w5r36605aww4rqd996z6tlqpapwt4hp0rrwwcqf4um3awp2ycuuser7ps0",
+    "app_address": "sk18ryx4sgjtqlug7td68y9hgxver4cmjt0kt944mpwt96wrz75talq3d9c57",
+    "server_address": "sk1jxz6hfhdjnqqs7d0zk56hdrkfqlrjg0ysgzcd2u73tu0ka0qwuhqpqp9zg",
     "request": {
-      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAilLBkxqXL4qWxlO4EIL3an3Ur/N/Z+G8DTD1Y/L/HkHNuAqG8qlDbpgEjFgbrm/PPV+/04Im9kJU9+zEsc6/AICZsilZjMUDQa9G1BTep8cNHyemxaQrOxOay4uK3ik+nHWwUf4Gh/yW9CR9MEkDjjgCDdn40PUvsTS49Ermiunu6rAb5O6ehQny34+S3M2VzpzwvfF1vTItAus/CWvEUXPQV8DSp+mdDFJU44AmsCb6gQBd/hTSLzUPCnkY6KQFqjmlO8Y2sN39eJSH2O22PZvvSl8DmUA/HVg04TFTCGAfH58j5+tVEIGccpeu+wy7nA28XQDadiAGbYdqxJmODvKa4MuTQcVQdbUZ6ouLAi6b4n5GY1Uk7mT5qnkxRN5JCsI1nofrQnMdhzxdztVC64y4IqFQeY7CWljAe4M1uo+d0KMYtI+7ieKXvWDJWCa1UfnJRxXP+TKj6JNMn3sqBpWp++96a/rQdlJ+rIOk1zkCHmg35UIZCb8HebD1nnu+/5+\n-----END SECRET MESSAGE V1-----",
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+HSC4muUE3/kAJsbHTetcONlXjuwodSjTARYctEkbvx8CS7WpG+Ih7mTgFoe//vIka3ajjkQrJVrrGe4WUhCl/9dEQ+76XfgoBuXBHUjA4JLtm+3TzGHOQLAPjZCHk4b0PS0E7m+yNSYvR4EClAb4Hfy2KoqyswJRrqOXgSrRpip+Et3atO8xy8YkYIkoH2sf5U8J/q5bniM+i3x0XTbRwlbR58sT9kXEaBwjUc6r+qvPhO6NFGMbJvkIuwu0aprDY+UPlLRWpika1KkGCIImtBvjf2qzMvfRkndXEiPRW6qOlkbll+tnKuI4fmMa1ccmYnohW+0KYDSj/7FD+00+3yfIO4Dh607AKALZwnxwLybjKVxVxkf4RX6Vbzyilxu/ju72PImreGnJekqektrL5atH7kW3tY8Ju+Xipzw62t5I2WUWEGE6XoSMgwsOm4wXPH/xvSsl7lbikV0NNDrlrC5J\n-----END SECRET MESSAGE V1-----",
       "meta": {
         "type": "sk-save-request",
         "data": {
@@ -78,7 +78,7 @@
       }
     },
     "claim": {
-      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAilLBkxqXL4qWxlO4EIL3an3Ur/N/Z+G8DTD1Y/L/HkHPuX8BaGrO43T96PukqgyBk2qcSoGMa4RjKq5BVzph0ACSfxA4wud93sH/oPN3HVHmxw7OnQKy9hjVlGPM6KZYpHdNMDlfCxO8NkFHQCOPRlSulPwGnJduzhiKKK8fNtYGie2nafZQUgQwpJEQzQ6Wy3b7TgYbcMnBz4pWKgStFjtO6WqFjGpsMwaMQ+AvogbHbQj5WSbCFcDfsEAZkB9sbZ7D3jBJeT1NDroJO1fZjWwPwCqXTPZU6lXXmv0nWbfVCTR63RLClV5owSu2CjqfZkvWuQKZa+MnUW0uqRBUq0GrDy9NlVKTDnRmUwDXTvN+pvdMiDD1E3FrmgZBFc5VotiXO+g2wBeRXHwvQ5esRZxErkz9Jo3LrhtMgQc2fRdfrhoxXpdWZCC4YYL+FdxDh8xtSSRf490hTSpY1vR0L86WAU1epBvgsmOtAEDNpsJ06qlyRXPhLfZDQgJBejuOwv3\n-----END SECRET MESSAGE V1-----",
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+63ktUpm8QmTl9TI2o5UqoY8qQ6nSQw5QJb4Qk0TuyEQC6+4ZQRj06RgvRvNcxMxEYqu+8JcOFMYLs1aaVniWjmvPQiYcIfVN21Xwq+dBIXTzQ7jlBTVNFqk09cVHRFmlzo12TmaDXLAkAP0FFe2cLt4VGY2xVw7eaBOprWO/Od0cpxzp8Zb+oPTPA2Wn5kEk92Af3eXxUp04E9Wz8IkhIoDGItHuF6GtwTDRq9rS13XbIwvyXWmZ8yrr/kFCwe3QWG5MDX8pPZlazWHcQqq35cXBj0OeAikahE8Dg864yTZQ54IuwqZxvjcybY3sE82ylSPn2S18b4kZm2wTIDj/kutXzWdFpwz/3i7vSSIJi3RgI7V8GmMS8Oxs/C2PFKktGUMrXNc7jYx0a0GXXZufqKXYCDUnLu6sarxWemXKFL3WkdYQVwzr4f7ZaYAVBsyZ9Nk/Jtb9iVXGuEa3u0Ju4iFA\n-----END SECRET MESSAGE V1-----",
       "meta": {
         "type": "sk-save-claim",
         "data": {
@@ -90,7 +90,7 @@
       }
     },
     "done": {
-      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAilLBkxqXL4qWxlO4EIL3an3Ur/N/Z+G8DTD1Y/L/HkHP9/PYMAi2rxb2PdqMEOdcsC6c/QCQ4dZo0F8CU3ZzjsCqo0OllRhdiHyfUmYt2F/XROfOFOx7mJybtPZIJlYd71MO0mrM02/HtHCK6/pBLXyvjEmt9Yb8D2xplticm8JVYFuDyq3ChmGIBDOAAJY2lDGVESHu5E3TOWnG5FyKvQ5g+S7FnrFFYWcJ2pgfFO5qcDFMGr1dM9qfBlveYUTOrJ5Gws5eSrXBJmgmlZisCvTSEKwzev32uFbYxSEKYvpERzXNQtueSo8TI4hoQDVhdzwM4Zr+E6xsFHcpGr77/Di6w+v9+Dxz5gyjOPrUqkOyYQGUjWySNpjxLjbrCkKnEIHqyIXV2gmfUwD/ZIodNXPcoWiFvmwS8oT5KXaH40fzrpWlIubLktVDAtv9jy/YsmhI7L7kPxqXdkxMOBMr6Ef8r6qIuorTDt+0hix+lbjA0BiFQP6RStGFXo=\n-----END SECRET MESSAGE V1-----",
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+IvA2hPbM/frCwNj/fpaNUBdBXdN4JP7/RLmje2M6PCYC/DHdWefO+AxdSMKswuZqtMQ9G4ZV8BUhWKEHXbDrJydx2flLhebR6faI/tAk9OMd63GVzY2lcIgLfi4zRowyVYp28eA378vzgd0PerVAAE95W5yQlvTrWR06zTUAKLccHsek0JUJLcEx6DFRU4dN28Nd/aFJCd5h1kzKri9F4BqRwyWDJcafNiJmsvDOE+nmRxdgM0UF3BxUKe2YPsRqB7UW9x5nzWvh4abPrvT3T/yX2OzyvN6Rft61zw4xJ+mzGbcs2cLVZE5fsOGtxB/5HRJrZNhWEOJRaaWJ6yZAjcsbyd5GZw64kW7duEtKWZytdBH/y2kWD7Us12Vl+zMYtKk3D8iYizk5cGx25FogeFrGK2X2v4HcKcdAyZlqqMEpRjTIX6SI+S5/GJ6nXt3D28aeu33Y373Yr6Q=\n-----END SECRET MESSAGE V1-----",
       "meta": {
         "type": "sk-save-done",
         "data": {
@@ -102,7 +102,7 @@
       }
     },
     "cancel": {
-      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAilLBkxqXL4qWxlO4EIL3an3Ur/N/Z+G8DTD1Y/L/HkH5cn9Hh032Oq68kDzv9s2mhqJz+LcQ/e1mAl3uqf8DmACQRAqoTcqPfw2sPdoFZH23MfeFSz4W5viHZckCBLcOOILHzlVu7FjoamvfD0fkNzlJ+EXHClRqYBZODMzFKoTOnbOaLstbNSZOPlc6YSc0dDa3ImGMLyptAL40++wABRv9D/0ZTbbmXz0ssC9bj4Ft8kBUQUdaGBpUMrXX81z2iMPENPEPCU3RIuAOnPiCoQeyTr/QIFIDQhVdKmXJUcvxoX4IWvihskmC0iqynaMwtut8WVsOcS+yLLZa0jVqfrpOdQZAuvrXV7kKeXER853S6UlNaiF7WRXNzwU1OMewfOmj/SSarqvMoenspzjxcbjq5K5QIN0IAEQYTI5v72hPUOKdmKD76f/JiPS9pV8mqdpENhv9q7Jg5EgmKTkwODOvcXMM3N3hO/I/uptURxLWRtN\n-----END SECRET MESSAGE V1-----",
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+vaShlbnuX5Z8RR1eSyTZCwUyHSxsCxXflS3W8FxccXsC1Kv71BPLmHykH2gxEh0cPqUGGlNM4BKbAQaBMIq549YUzKVFJ5Qo79F+ZE/DemoDWRbalBSfV6A1wtmEEZlV/XsQ+ge5SworobcL1+f2zIBSukapCFqeRtnVuPmYZo1mYd/ar79DZbX06OI/UX+NvCUGFZmc9xJcY9+smhLZuyNc+zsZE2fdtRxaPOKn7AtEJUe/FlCOlm5vW3wlnngHHmqHquSAZf8HUc9ympauWabmZaSczQ4Q2Okg4FcSjoeJ6FbzVVfF2ehu+IlNjqxvYoiyHO1hwnKQ+TF+XrU2MZ10m+zxKLPRmvxY3SQSdwqN848AKC0rFDVQQHHXfHu4YRP+Y8IEx2S9MRAgHvhd2RsAkzexfT33NzdI+XqF4x1/u1af/cJSTGXerRs9X00Zglb0\n-----END SECRET MESSAGE V1-----",
       "meta": {
         "type": "sk-save-cancel",
         "data": {
@@ -144,5 +144,81 @@
         }
       }
     ]
+  },
+  "request": {
+    "site": "shop.example",
+    "sid": "fixture-request-sid-0001",
+    "kind": "shop.example:gift-card",
+    "code": "271828",
+    "fields": [
+      "code",
+      "number"
+    ],
+    "app_address": "sk18ryx4sgjtqlug7td68y9hgxver4cmjt0kt944mpwt96wrz75talq3d9c57",
+    "server_address": "sk1jxz6hfhdjnqqs7d0zk56hdrkfqlrjg0ysgzcd2u73tu0ka0qwuhqpqp9zg",
+    "request": {
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+C+qPDfgeQ4EXj5gqKZ6xpaXUfZdotsrks8Au4ncxIlgCPRs8ZrhIDyRwsi83NRhxXbP6r3v1Z7CcUy7IOZbfhsSZmAdbyhRboef4lfE6T119vEQ5PKGOfohMUeAvPvLPnRuXuFsZuUWMFR4fudDu0cqammGsvkpJPeB4+tAGxeTIBNyiS3q6CWqnTssoMEd7TH5Gbks6mDvymZoYQ22WWO9HzcI3KtfY0FJXOD4dFrH0+4j150LGnEanMXqOAn6CxlCTlB40Pg07f/osA8vjeGS288KO7/4H8Fa6hz39NMz1Hx8HVnl0/LFjt+EnWKO6Sv7vG5yiaJ1BccVi47piNdNrXVIVA/wkEIxJ1IVbU9t3vBRC1ws5LUuniK3sw0Ic2Ka9PotDmVde6+hq3PF1fSivEWgSHj7W/AvddpLkbuyrvsUz9flUukINmN3Me2lxJbsRS1fFfKrXzCnI4FEFLhAotHKA9ZJjwAkHn9Ile+l8wfIMjvY0J6WxfRUVwlC12rbH8TsJQQy8ftUoNQ/pUjk=\n-----END SECRET MESSAGE V1-----",
+      "meta": {
+        "type": "sk-data-request",
+        "data": {
+          "target": "shop.example",
+          "v": 1,
+          "sid": "fixture-request-sid-0001",
+          "kind": "shop.example:gift-card",
+          "fields": [],
+          "challenge": 2
+        }
+      }
+    },
+    "data": {
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+LbkrTbldUhFeJpmhC1eJZGiHmXJT4jkj7AKg2sPMrUgCo1absFwIMiVoprYJ4iUQIzKLkMXbOqRfSOTiaagEnFWbC1bl4C+NWz5h66isNjLz2Cy6ySsZHAmNEYp/uUtVqdTrPbn4iYvdeT+n5rOWHF8bjknMBj6lEcmhEx5vDOK/9xXfEwxKuCZR1Zk3rC/i1Z1bVDCvttE+EhYmXrwH+LWJIc1Gj1SyFKJLTWVN3mL15899jijKOhkKemqwdZxAAZ2mkmRZU7hhKVcgoEax6jLgyRDONyHgxi+C4/1loJetaqK+5IlGO3Gq5JNuM+f+/0RpdgGfAQG4Cr9iJB2plcL3svLb9KU04tc3QH9Em1QGiwenz7dd3UuYzBYog91scebh9jejWw2N0rbCA8Ib83Vy555EUhutNjRmphzMVaIj7ROt86hSE7li5ty04RJic5uzn0xKVZSM2QvicapW91wl8GMfJJOfjOINbcdj+D2+wErNl+7JMYUKue8iKmHVfB9vyYpSf7h3Co/JCVgb6W5SZ2tTvlfKWJANxLFcRYbkFt6+sdiLCrGmnOvbtXSBwjI0kpaPgju4/aIRxDXNY98GntqOD3/dJbz1HKeETnESe/Ifuzxtfkw28nVrHQXrgZkBVURJemzPWpJRe73D5fICY/fytxdgi4GeUmIJOgTV5qXoSurF4EANlZBFKlSXh8Fu28SBSBBNbIsdqWtS7PVR6NfOj+PiQ1kQBtcXZz1b/6ep7p9KXMsD2A7yNocB6P9ihvalHxlTGrsJ8wJgvbLjiDArI/WMosVod9GRr+/G/q61xT5t0MmWfxJE94wqjWOnEi3OE4c+bvSkbfIHXiBcVHxgdr1QRRFhovLoMns3OrABwe2uTTSlHmXFqBNfIz7vETdbYrA/DXwc2ID2Z+VruFOWkHJnon1eE5s6aCvasnY/BLSBhLKfoEx1sfj5zeNwWqPI70YsKf7CYpO23txxOuw5+3PI/kyGrzZdcEKVy/LzwPhdDf4mQ/gTfvbg5lVX4lnjtsd7FB1Qd6PPNM1JGdrtff/yW0e+VAwzoKfOjWzSh7i0dbqqD/HjTBLbWc4HKLvLYEU0Bi1I/epvRAmId5xe\n-----END SECRET MESSAGE V1-----",
+      "meta": {
+        "type": "sk-data",
+        "data": {
+          "target": "shop.example",
+          "v": 1,
+          "sid": "fixture-request-sid-0001",
+          "kind": "shop.example:gift-card",
+          "fields": [],
+          "code": "271828"
+        }
+      },
+      "text": "{\"v\":1,\"records\":[{\"type\":\"shop.example:gift-card\",\"typeName\":\"Подарочная карта\",\"title\":\"Карта на 3000 ₽\",\"description\":\"Назовите код на кассе.\",\"fields\":[{\"key\":\"number\",\"name\":\"Номер\",\"value\":\"4400 1234\"},{\"key\":\"code\",\"name\":\"Код\",\"value\":\"7QX9-2MLD\",\"type\":\"secret\"},{\"name\":\"Условия\",\"value\":\"Не суммируется\\nс другими картами\",\"type\":\"multiline\"}]}]}"
+    },
+    "request_fields": {
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+CDxE1lN12iFCzZcEmhNnqkKNu96tKSs5L+Kyrwk8PAcCR3hIgLt1Xfav6qsYCL0ANBc/fPzxPj4KyCxvgK4nLbK5Lj7rWMJlamGI7qy2OSFdsUfp3FeBWZo5+S+lIWSp+j1OsF3j9MYYHTZ32a1WK9jlwx+e5C7BeMYgUh9hoDMYyiCety50qUf3whJ2ZcXQG853FjISfGtSKixaBkW39pTaXfiARoZmqQMFOnhlkzO9OEnksaERmcprlqA+0/TJ7/A7PfUNC+MKKvZyYy2bmViPJmyvqOHwuKVAaxFFfqBVk1nqkaQJSW6qf8aRNVile/HbVQpk/LHtLLNjWNVR1w4PvKibbWC8gFsgUrpHaF7c5+ysC18ST4qCO+u0Nf13N9yu4aP8pkhCbDKNFFyor4eA+oVTRwU5hsBisJTXOfCXbdtROHnDFvdVppfC3au2b0bXeOptiS8FfIvZpuoROcBZ8PFUsW9faejoXrCI4ML/2ciOK2r1KyC55d3tA8FKXYTHx9OrOb3ipZoPAaPMyKLiiNDzH+fbJAbefeQRZ8Q=\n-----END SECRET MESSAGE V1-----",
+      "meta": {
+        "type": "sk-data-request",
+        "data": {
+          "target": "shop.example",
+          "v": 1,
+          "sid": "fixture-request-sid-0001",
+          "kind": "shop.example:gift-card",
+          "fields": [
+            "code",
+            "number"
+          ],
+          "challenge": 2
+        }
+      }
+    },
+    "data_fields": {
+      "armored": "-----BEGIN SECRET MESSAGE V1-----\nAjjIasESWD/EeW3RyFugzMjrjclvssta7C5ZdOGL1F9+FQYR6rlRCePUHihDDjN4c+wRRSFkQB/P6nhzgHIA1SkCQGmMDOVxMygY+Yen1VE0pk/h1s1jLdRHN7+A7y09QDXf7zUUmdmHNL/49ph1vLIU9gNYb0DhFx0PVy8x4dUSfsdIX2GeyGy33TZKTUQoTxK5xbWBWi+IufpFbATnM0SVoRnxhkCE0ohy4wnzuBle+3fkcCkBPpSI5aeIK6oVaddzr1X0ZLNVWLlA6qs9UhbV7NIjC4EQOYHcq4VbV0BWJywHpE+q7xjJ+ygQJ3wNofrVSlRY1UxTsuPsWO6PU+JAp3yCvjKkJ/c3iib/7s8XiLk/DLOybNPmDOWRpguD40troD6PBcbBbDaDbxowd/AWniO8ml/UdFc3ugXCP8kX9FJXYBYkpb/KdpBQsCqe0lq0qyzHoErmFLSB6uGncC/W7y6VoznvUcO5YN9vsgXHYQ397HrM9IR35W1waXwTzFAwFvSvB11ZcV2/Cr+x3wqrmx2w7JMhn+jsUhc9OdPczVEhFCNicBI+cTqGFHMlqrz6V8qM8UOT1MzGMwxY/yL2d+ul6bpxEt/Baelp5yXSvccyViLH8QzKnPzXrlZXdYNN1SR0BbPIo7g495z/iFZadrM/vA5N/6slbdOGIVQkGAAp3qcKVK6BYuQ+kdQQIFMY/NmgJhsOLgsNZAZLUu0HCqNLeut+Hnzt+hc7RbxRJnmtoCGMfq03etTAaCNVOpZT8HOoCKFlHbGU3hjMmYiB/995wcKOSQE7B0TNQ0btugACokPZh8/QVfLsbz8OCIjLHRnfOwtyfEH19ctxRuIgbGj5Tw2fCr5q2bU+OW7DyEk+8Mulc9ROzXnp8pQG8ZIQYpr7K8v8PcMhkVVb5sOGZEnQIHoCjnfHEydFI0VpZzx7tkf/qdWu85ZOwfGlXLkgVrd3ehrFffk427UYSFHVoWMZM4tHXN+QJflY2tfZvDQ7lT65SEkKmxgxynxz\n-----END SECRET MESSAGE V1-----",
+      "meta": {
+        "type": "sk-data",
+        "data": {
+          "target": "shop.example",
+          "v": 1,
+          "sid": "fixture-request-sid-0001",
+          "kind": "shop.example:gift-card",
+          "fields": [
+            "code",
+            "number"
+          ],
+          "code": "271828"
+        }
+      },
+      "text": "{\"v\":1,\"records\":[{\"type\":\"shop.example:gift-card\",\"typeName\":\"Подарочная карта\",\"title\":\"Карта на 3000 ₽\",\"description\":\"Назовите код на кассе.\",\"fields\":[{\"key\":\"number\",\"name\":\"Номер\",\"value\":\"4400 1234\"},{\"key\":\"code\",\"name\":\"Код\",\"value\":\"7QX9-2MLD\",\"type\":\"secret\"}]}]}"
+    }
   }
 }

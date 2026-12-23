@@ -3,7 +3,8 @@
 Minimal ASP.NET Core application with `AddSkLogin`/`MapSkLogin` and the widget:
 a page with a "Sign in" button, a cookie session, a card form filled from
 the vault, three buttons that hand records to the vault (protocol § 4.8, a
-draft), `GET /me`, `GET /logout`.
+draft), three that ask such a record back (protocol § 4.6, the service's
+own type, a draft), `GET /me`, `GET /logout`.
 
 Saving to the vault has two branches. Signed in through Secret Keeper, the
 records go to the address of the session without a question on the page.
@@ -11,6 +12,11 @@ Not signed in, the page shows the code of the app and asks "Hand over" or
 "Decline". The sample records are in `SaveSamples.cs`: a password (a type
 the app knows) and two types of the site's own, a gift card and recovery
 codes.
+
+The way back is a data request whose `kind` is the site's own type
+(`<host>:gift-card`): the app offers only the records this site saved
+under this type and answers with a packet of that one record; the page
+shows it as it came. "Only its code" asks for one field by its `key`.
 
 The page does not poll: `OnState` of the service feeds a Server-Sent Events
 stream (`GET /api/sk-events?sid=…`) and the widget asks `status` on its
@@ -36,6 +42,9 @@ curl -X POST 'http://localhost:5000/demo/phone?sid=…&cancel=1'  # request + ca
 # a save: press one of the "Save to the vault" buttons, take the sid from the link, then
 curl -X POST 'http://localhost:5000/demo/phone/save?sid=…'           # takes the records; not signed in, it waits up to a minute for "Hand over" on the page
 curl -X POST 'http://localhost:5000/demo/phone/save?sid=…&cancel=1'  # takes the records and declines in the app
+# a record back: press "The gift card back", take the sid and the kind from the link, then
+curl -X POST 'http://localhost:5000/demo/phone/data?sid=…&kind=demo.example:gift-card'              # the whole record
+curl -X POST 'http://localhost:5000/demo/phone/data?sid=…&kind=demo.example:gift-card&fields=code'  # for "Only its code"
 ```
 
 The reply of `/demo/phone/save` names the records (type, title, number of
@@ -55,6 +64,6 @@ curl -X POST 'http://127.0.0.1:5001/demo/phone?sid=…'
 ```
 
 `wwwroot/sk-login-widget.js` is the built `@paymastech/sk-login-widget`
-(`sk-login-widget.global.js`, 0.10.0-beta.1, the file of the package in the
-release `v0.10.0-beta.1`) from
+(`sk-login-widget.global.js`, 0.12.0-beta.1, the file of the package in the
+release `v0.12.0-beta.1`) from
 [Paymaster-Technologies/sk-login](https://github.com/Paymaster-Technologies/sk-login).

@@ -21,7 +21,7 @@ the widget from that repository works with this server unchanged, and
 the cryptography is verified against the app with the same test vectors.
 For Python there is
 [Paymaster-Technologies/sk-login-python](https://github.com/Paymaster-Technologies/sk-login-python)
-(a pre-release, sign-in only).
+(a pre-release: sign-in and data requests).
 
 | Package | What it is |
 | --- | --- |

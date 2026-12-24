@@ -69,14 +69,14 @@ public class SaveTests
         Description = "Name the code at the checkout.",
         Fields = new[]
         {
-            new SaveField { Key = "number", Name = "Number", Value = "4400 1234" },
+            new SaveField { Key = "number", Name = "Number", Value = "4400 1234", Copy = true },
             new SaveField { Key = "code", Name = "Code", Value = "7QX9-2MLD", Type = SaveFieldKind.Secret },
         },
     };
 
     private const string GiftCardJson =
         "{\"type\":\"demo.example:gift-card\",\"typeName\":\"Gift card\",\"title\":\"Card for 30\",\"description\":\"Name the code at the checkout.\","
-        + "\"fields\":[{\"key\":\"number\",\"name\":\"Number\",\"value\":\"4400 1234\"},{\"key\":\"code\",\"name\":\"Code\",\"value\":\"7QX9-2MLD\",\"type\":\"secret\"}]}";
+        + "\"fields\":[{\"key\":\"number\",\"name\":\"Number\",\"value\":\"4400 1234\",\"copy\":true},{\"key\":\"code\",\"name\":\"Code\",\"value\":\"7QX9-2MLD\",\"type\":\"secret\"}]}";
 
     private static readonly SaveRecord Password = new()
     {
@@ -174,7 +174,7 @@ public class SaveTests
     [Fact]
     public void RunsAllThePacketsOfTheVectors()
     {
-        Assert.Equal(66, Vectors.GetProperty("packets").GetArrayLength());
+        Assert.Equal(70, Vectors.GetProperty("packets").GetArrayLength());
         Assert.Contains(Vectors.GetProperty("packets").EnumerateArray(), v => Text(v, "error") == SavePacketCode.BadVersion);
         Assert.Contains(Vectors.GetProperty("packets").EnumerateArray(), v => Text(v, "error") == SavePacketCode.ForeignSite);
         Assert.Contains(Vectors.GetProperty("packets").EnumerateArray(), v => Text(v, "error") is null);
@@ -248,6 +248,9 @@ public class SaveTests
         Assert.Equal(SavePacketCode.ForeignSite, Assert.Throws<SavePacketException>(() => SavePacket.Text(new[] { foreign }, Target)).Code);
         Assert.Throws<SavePacketException>(() => SavePacket.Text(Enumerable.Repeat(GiftCard, SaveLimits.Records + 1), Target));
         Assert.Throws<SavePacketException>(() => SavePacket.Text(Array.Empty<SaveRecord>(), Target));
+
+        // The copy mark is written only when it is set: a field without it has no such member.
+        Assert.DoesNotContain("\"copy\"", SavePacket.Text(new[] { Password }, Target));
         Assert.Equal(new[] { "login-password", "totp", "text-note", "links" }, SavePacket.KnownTypes);
     }
 

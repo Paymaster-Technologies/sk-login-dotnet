@@ -262,6 +262,9 @@ public class OwnRecordTests
         // The packet of the save section is what the site handed over.
         var given = JsonDocument.Parse(Fixtures.GetProperty("save").GetProperty("packet").GetString()!).RootElement.GetProperty("records")[0];
         Assert.Equal(Canonical(given), Canonical(poll.Record!));
+        // The copy marks of its fields are a display hint for the app and do not come back.
+        Assert.Contains(given.GetProperty("fields").EnumerateArray(), field => field.TryGetProperty("copy", out var copy) && copy.GetBoolean());
+        Assert.DoesNotContain(poll.Record!.Fields, field => field.Copy);
         Assert.Equal(new Dictionary<string, string> { ["number"] = "4400 1234", ["code"] = "7QX9-2MLD" }, poll.Values!.ToDictionary(pair => pair.Key, pair => pair.Value));
     }
 

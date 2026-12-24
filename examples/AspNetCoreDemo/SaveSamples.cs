@@ -40,7 +40,8 @@ static class SaveSamples
                     Description = "Name the code at the checkout. Valid until the end of the year.",
                     Fields = new[]
                     {
-                        new SaveField { Key = "number", Name = "Number", Value = "4400 1234" },
+                        // Copy: a value the person takes out of the record, the app shows a copy icon at it.
+                        new SaveField { Key = "number", Name = "Number", Value = "4400 1234", Copy = true },
                         new SaveField { Key = "code", Name = "Code", Value = "7QX9-2MLD", Type = SaveFieldKind.Secret },
                         new SaveField { Name = "Terms", Value = "One purchase.\nNot combined with other cards.", Type = SaveFieldKind.Multiline },
                     },

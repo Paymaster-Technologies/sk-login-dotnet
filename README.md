@@ -211,12 +211,12 @@ in production: the form would be filled with asterisks.
 ## Saving to the vault (draft)
 
 > A draft: protocol § 4.8 is not final and the format may still change.
-> It ships only in pre-releases (now `0.7.0-beta.1`) and needs a Secret
+> It ships only in pre-releases (now `0.7.0-beta.2`) and needs a Secret
 > Keeper build that knows the exchange (a beta; released builds answer
 > that the link is not supported). Do not build production flows on it yet.
 
 The `.nupkg` files of the pre-release are attached to its
-[release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.7.0-beta.1);
+[release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.7.0-beta.2);
 the widget with `mountSkSave` is `@paymastech/sk-login-widget`
 `0.12.0-beta.1` from the Node repository.
 
@@ -254,8 +254,8 @@ builder.Services.AddSkLogin<User>(o =>
                         Description = "Name the code at the checkout.",
                         Fields = new[]
                         {
-                            new SaveField { Key = "number", Name = "Number", Value = gift.Number },
-                            new SaveField { Key = "code", Name = "Code", Value = gift.Code, Type = SaveFieldKind.Secret },
+                            new SaveField { Key = "number", Name = "Number", Value = gift.Number, Copy = true },   // taken out of the record: a copy icon
+                            new SaveField { Key = "code", Name = "Code", Value = gift.Code, Type = SaveFieldKind.Secret },  // a secret has the icon anyway
                         },
                     },
                 },
@@ -307,7 +307,15 @@ A packet holds up to 20 records; the whole packet is at most 64 KiB.
 | `TypeName` | The type for the person ("Gift card"), at most 100 characters |
 | `Title` | The record name, optional; without it the record is named `TypeName` |
 | `Description` | What the record is and how to use it, optional, at most 500 characters |
-| `Fields` | 1 to 30 fields: `SaveField { Key?, Name, Value, Type? }`. `Name` is the caption (at most 60), `Value` a non-empty string (at most 4000), `Type` is `SaveFieldKind.Text` (default), `Secret` (masked in the app) or `Multiline`. `Key` names the field for a program (latin letters, digits, `. - _`), unique in the record |
+| `Fields` | 1 to 30 fields: `SaveField { Key?, Name, Value, Type?, Copy? }`. `Name` is the caption (at most 60), `Value` a non-empty string (at most 4000), `Type` is `SaveFieldKind.Text` (default), `Secret` (masked in the app) or `Multiline`. `Key` names the field for a program (latin letters, digits, `. - _`), unique in the record. `Copy = true` marks an open value the person takes out of the record to paste elsewhere (a card number, a user name): the app puts a copy icon at it, as it does at a secret |
+
+`Copy` is a hint for display and nothing else. Any value of a record is
+copied by a tap on its row; the mark tells which open values the record
+is kept for and which the person just reads (terms, an expiry date). A
+`Secret` field does not need it. App builds that do not know the mark
+skip it, and it does not come back with the record on a data request.
+In a field of a known type that lands in a field of the app's own record
+(`login` of a password) it has no effect.
 
 Fields of the known types, selected by `Key`:
 
@@ -359,8 +367,8 @@ irreversible to `saved`.
 
 > A draft: this part of protocol § 4.6 ("A service's own type") is not
 > final and the format may still change. It ships only in pre-releases
-> (now `0.7.0-beta.1`, the `.nupkg` files are attached to its
-> [release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.7.0-beta.1))
+> (now `0.7.0-beta.2`, the `.nupkg` files are attached to its
+> [release](https://github.com/Paymaster-Technologies/sk-login-dotnet/releases/tag/v0.7.0-beta.2))
 > and needs a Secret Keeper build that knows it (a beta; released builds
 > answer that the link is not supported). Do not build production flows
 > on it yet.

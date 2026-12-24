@@ -26,6 +26,12 @@ public sealed class SaveField
     public required string Value { get; init; }
     /// <summary>One of <see cref="SaveFieldKind"/>; null is text.</summary>
     public string? Type { get; init; }
+    /// <summary>An open value the person takes out of the record to paste elsewhere (a card number, a user
+    /// name): the app puts a copy icon at such a field, as it does at a secret. A hint for display only: any
+    /// value can be copied, a secret does not need the mark, and the mark does not come back with the record on
+    /// a data request. Written to the packet only when true.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Copy { get; init; }
 }
 
 /// <summary>A record the service hands to the person for the vault (protocol § 4.8).</summary>
@@ -361,6 +367,8 @@ public static class SavePacket
         if (string.IsNullOrEmpty(value) || value.Length > SaveLimits.Value)
             throw Bad($"{at}.value must be a non-empty string of at most {SaveLimits.Value}");
         if (Member(raw, "type") is { } kind && kind.ValueKind != JsonValueKind.String) throw Bad($"{at}.type must be a string");
+        if (Member(raw, "copy") is { } copy && copy.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw Bad($"{at}.copy must be true or false");
         return (key, value);
     }
 
